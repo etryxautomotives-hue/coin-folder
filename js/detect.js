@@ -95,8 +95,8 @@ export function findCoinsIn(data, w, h) {
   return coins.filter((c) => c.r > mid * .45 && c.r < mid * 2.2 && c.x - c.r > -c.r * .15 && c.y - c.r > -c.r * .15 && c.x + c.r < w + c.r * .15 && c.y + c.r < h + c.r * .15)
     .map((c) => [(c.y - c.r) / h, (c.x - c.r) / w, (c.y + c.r) / h, (c.x + c.r) / w].map((v) => Math.max(0, Math.min(1000, v * 1000))));
 }
-export function findCoins(canvas) {
-  const c = shrink(canvas, 640);
+export function findCoins(canvas, size = 640) {
+  const c = shrink(canvas, size);
   return findCoinsIn(c.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data, c.width, c.height);
 }
 /** For a single coin: the biggest one found, or null when it fills the picture. */
