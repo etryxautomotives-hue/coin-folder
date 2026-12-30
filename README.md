@@ -1,0 +1,64 @@
+# Coin Folder
+
+Scan coins with your phone, get the identification, condition grade and estimated price, and keep them in a catalog by year. It runs on GitHub Pages and Supabase, with your own PC reading the coins (free, no limit) and Numista supplying details and prices. Nothing in it uses Claude.
+
+## Setup (do this on a computer)
+
+### 1. Get a free key
+- **Numista:** make an account on en.numista.com, then request a key at en.numista.com/api. The free plan allows 2,000 requests a month.
+- **Gemini (optional):** a backup for scanning while your PC is off. Get a key at aistudio.google.com. Its free tier is limited and Google requires you to be 18 or older.
+
+### 2. Supabase
+1. Create a free project at supabase.com.
+2. **SQL Editor:** paste all of `supabase/schema.sql` and press Run.
+3. **Authentication > Users > Add user:** create your own email and password, and tick auto-confirm.
+4. **Authentication > Sign In / Providers:** turn off new sign-ups.
+5. **Edge Functions > Deploy a new function > Via editor:** name it exactly `scan`, replace the sample with `supabase/functions/scan/index.ts`, and deploy. Leave JWT verification on.
+6. **Edge Functions > Secrets**, add:
+
+   | Name | Value |
+   |---|---|
+   | `NUMISTA_API_KEY` | your Numista key |
+   | `ALLOWED_EMAIL` | the email from step 3 |
+   | `GEMINI_API_KEY` | optional, your Gemini key |
+
+7. **Project Settings > API Keys:** copy the project URL and the **publishable** key.
+
+### 3. GitHub
+1. Create a **public** repository (free GitHub Pages needs that) and upload the contents of this folder.
+2. **Settings > Pages:** deploy from branch `main`, folder `/docs`.
+3. After a minute the app is at `https://YOURNAME.github.io/REPO/`.
+
+### 4. PC scanner (this is the unlimited part)
+1. Install Python from python.org if you don't have it.
+2. In LM Studio, open the Developer tab and start the server. Use a model that can read images, such as Gemma 4 26B.
+3. Double-click `pc/Start scanner.bat`. The first time it asks for your app login. The password is not saved.
+4. Leave the window open while you scan. Your phone can be anywhere with internet.
+
+### 5. Phone
+Open that address in Chrome and sign in. In Chrome's menu choose "Add to Home screen".
+
+Never put the Gemini, Numista or Supabase **secret** keys in GitHub. The publishable key is safe to share: the database rules only show coins to the account that owns them.
+
+## Scanning tips
+- Use soft, even light and a plain, coloured background such as a dark cloth. Silver coins on white paper are the hardest to find. Glare hides wear.
+- For many coins, keep space between them and flip each one in its own place.
+- For a coin worth real money, scan it alone. Close-ups give a better grade.
+- If a video won't open, turn off HEVC in the camera settings or use a photo.
+
+## What is unlimited, and what isn't
+- **Reading and grading coins:** unlimited while the PC scanner runs. The phone finds the coins by itself.
+- **Prices:** Numista allows 2,000 free lookups a month. A coin type seen for the first time uses about 4, another year of it about 1, a repeat 0. If they run out, save the coins anyway and press "Get missing prices" the next month.
+- **Storage:** free Supabase holds 1 GB of photos, roughly 10,000 coins.
+
+## Good to know
+- To force a certain LM Studio model, put its name in `model` in `pc/coin_scanner.json`. Keep that file private: it keeps you signed in.
+- Grades go G, VG, F, VF, XF, AU, UNC. They are estimates from photos. Tap another grade and the price follows.
+- If the exact grade has no price, the nearest priced grade is used. If the year has no price, the app says "No price". Spendable euro coins count for at least face value.
+- Saved Numista answers are reused (prices for 90 days), so repeat coins use little of your quota. Check Numista's API terms before sharing the app.
+- Photos read by your PC go only through your own Supabase. If the Gemini backup is used, they also go to Google. If you open the app to other people in the EU, Google requires the paid tier.
+- Free Supabase projects pause when unused for about a week. Open the Supabase dashboard to resume.
+- To change the Gemini model, add a secret `GEMINI_MODELS`, for example `gemini-3.8-flash,gemini-3.5-flash-lite`. The second is used when the first hits its limit.
+
+## Tests
+The services are simulated. `node --test tests/app.test.mjs` and `deno test --no-check --allow-env --allow-read tests/function.test.ts`
