@@ -1,4 +1,4 @@
-"""Coin Folder PC scanner: reads coins with your own LM Studio model. No limits, no cost, no installs beyond Python.
+"""Esergo PC scanner: reads coins with your own LM Studio model. No limits, no cost, no installs beyond Python.
 
 Start LM Studio's server (Developer tab), then run this and leave the window open.
 """

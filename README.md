@@ -1,4 +1,4 @@
-# Coin Folder
+# Esergo
 
 Scan coins with your phone, get the identification, condition grade and estimated price, and keep them in a catalog by year. It runs on GitHub Pages and Supabase, with your own PC reading the coins (free, no limit) and Numista supplying details and prices. Nothing in it uses Claude.
 
@@ -26,7 +26,7 @@ Scan coins with your phone, get the identification, condition grade and estimate
 
 ### 3. GitHub
 1. Create a **public** repository (free GitHub Pages needs that) and upload the contents of this folder.
-2. **Settings > Pages:** deploy from branch `main`, folder `/docs`.
+2. The website is the `gh-pages` branch, a copy of `docs/`. After changing `docs/`, update it with `git subtree push --prefix docs origin gh-pages`.
 3. After a minute the app is at `https://YOURNAME.github.io/REPO/`.
 
 ### 4. PC scanner (this is the unlimited part)
@@ -36,12 +36,13 @@ Scan coins with your phone, get the identification, condition grade and estimate
 4. Leave the window open while you scan. Your phone can be anywhere with internet.
 
 ### 5. Phone
-Open that address in Chrome and sign in. In Chrome's menu choose "Add to Home screen".
+Open that address in Chrome and sign in. In Chrome's menu choose "Add to Home screen". The app asks for the camera (needed to scan) and notifications (optional, for finished scans).
 
 Never put the Gemini, Numista or Supabase **secret** keys in GitHub. The publishable key is safe to share: the database rules only show coins to the account that owns them.
 
 ## Scanning tips
 - Use soft, even light and a plain, coloured background such as a dark cloth. Silver coins on white paper are the hardest to find. Glare hides wear.
+- With "Auto on", the picture is taken once the coin is still. Turn the coin over and it takes the back.
 - For many coins, keep space between them and flip each one in its own place.
 - For a coin worth real money, scan it alone. Close-ups give a better grade.
 - If a video won't open, turn off HEVC in the camera settings or use a photo.
