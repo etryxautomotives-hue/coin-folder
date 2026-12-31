@@ -2,7 +2,7 @@ import * as cfg from "../config.js";
 import { GRADES, GRADE_NAMES, GRADE_HELP, priceFor, euro, filterCoins, total, toCsv } from "./value.js";
 import { pairCoins } from "./pairing.js";
 import { photoToCanvas, videoToFrames, crop, shrink, toBlob } from "./media.js";
-import { findCoins, biggest } from "./detect.js";
+import { findCoins } from "./detect.js";
 import { recogniser } from "./recognise.js";
 import { coin3d, houseCoin } from "./coin3d.js";
 import { Camera, cameraState } from "./camera.js";
@@ -220,20 +220,20 @@ function homeScreen(keepScroll = false) {
   const list = h("div", { class: "years" }), chips = h("div", { class: "chips", role: "group", "aria-label": "Currency" }), sorts = h("div", { class: "seg", role: "group", "aria-label": "Order" });
   const names = [...new Set(coins.map((c) => c.currency || "Unknown"))].sort((a, b) => a.localeCompare(b));
   if (view.currency && !names.includes(view.currency)) view.currency = "";
-  const sum = h("p", { class: "worth" }), line = h("p", { class: "soft" });
+  const sum = h("p", { class: "worth" }, euro(total(coins))), line = h("p", { class: "soft" }), part = h("p", { class: "part" });
   const search = h("input", { type: "search", placeholder: "Search country, coin, year or metal", "aria-label": "Search", value: view.q, oninput(e) { view.q = e.target.value; draw(); } });
   const open = (c) => { scrollY = window.scrollY; coinScreen(c); };
 
-  const slot = (c, withYear) => h("button", { class: "slot", onclick: () => open(c) }, disc(urls[c.front_path]),
+  const slot = (c, withYear) => h("button", { class: "slot", onclick: () => open(c) }, h("span", { class: "pile" }, disc(urls[c.front_path]), c.quantity > 1 && h("b", { "aria-label": plural(c.quantity, "piece") }, `\u00d7${c.quantity}`)),
     h("span", { class: "t" }, c.title || c.denomination || "Unnamed coin"), withYear && h("span", { class: "soft" }, c.year ?? "No year"),
-    h("span", { class: "v" }, euro(c.value_eur)), h("span", { class: "soft" }, [c.grade?.toUpperCase(), c.quantity > 1 && plural(c.quantity, "piece")].filter(Boolean).join(", ")));
+    h("span", { class: "v" }, euro(c.value_eur)), h("span", { class: "soft" }, c.grade?.toUpperCase()));
 
   function draw() {
     chips.replaceChildren(...["", ...names].map((n) => h("button", { "aria-pressed": String(view.currency === n), onclick() { view.currency = n; draw(); } }, n || "All")));
     sorts.replaceChildren(...[["year", "By year"], ["low", "Lowest value"], ["high", "Highest value"]].map(([k, t]) => h("button", { "aria-pressed": String(view.sort === k), onclick() { view.sort = k; draw(); } }, t)));
     const shown = filterCoins(coins, view), pieces = shown.reduce((s, c) => s + c.quantity, 0), blank = shown.filter((c) => c.value_eur == null).length;
-    sum.textContent = euro(total(shown));
-    line.textContent = plural(pieces, "coin") + (blank ? `, ${blank} without a price` : "");
+    const cut = shown.length !== coins.length; part.hidden = !cut; part.textContent = `This selection: ${euro(total(shown))}, ${plural(pieces, "coin")}`;
+    line.textContent = `${plural(coins.reduce((s, c) => s + c.quantity, 0), "coin")}, ${plural(coins.length, "kind")}` + (blank && !cut ? `, ${blank} without a price` : "");
     if (!shown.length) return list.replaceChildren(h("p", { class: "soft" }, "No coins match. Change the search or the currency."));
     if (view.sort !== "year") return list.replaceChildren(h("div", { class: "tray" }, shown.map((c) => slot(c, true))));
     const years = new Map();
@@ -260,8 +260,8 @@ function homeScreen(keepScroll = false) {
   }) }, `Get ${plural(waiting.length, "missing price")}`);
   show("home", null, top,
     h("section", { class: "hero" }, hero.el, h("button", { class: "text star", onclick: () => open(star) }, [star.title, star.year].filter(Boolean).join(", "))),
-    h("section", { class: "sum" }, h("h1", {}, "Your collection"), sum, line), waiting.length > 0 && fetchPrices,
-    h("div", { class: "tools" }, search, names.length > 1 && chips, sorts), list, dock);
+    h("section", { class: "sum" }, h("h1", {}, "Total value of your collection"), sum, line), waiting.length > 0 && fetchPrices,
+    h("div", { class: "tools" }, search, names.length > 1 && chips, sorts), part, list, dock);
   draw();
   if (keepScroll) window.scrollTo(0, scrollY);
 }
@@ -289,79 +289,120 @@ function exportCsv() {
 }
 
 // ---------- scanning ----------
+/** Coins of this round: read in the background while the next ones are being shown to the camera. */
+class Round {
+  items = []; busy = 0; onchange = () => {};
+  add(front, back) { this.items.push({ pair: { front, back }, state: "wait", tries: 0 }); this.pump(); }
+  drop(i) { this.items = this.items.filter((x) => x !== i); this.onchange(); }
+  get open() { return this.items.filter((i) => i.state === "wait" || i.state === "read").length; }
+  pump() {
+    this.onchange();
+    const next = this.items.filter((i) => i.state === "wait").slice(0, 5);
+    if (!next.length || this.busy >= 2) return;
+    this.busy++; next.forEach((i) => { i.state = "read"; i.tries++; }); this.onchange();
+    const of = new Map(next.map((i) => [i.pair, i]));
+    reader.read(next.map((i) => i.pair), { status() {}, done: (p, c) => { const i = of.get(p); i.coin = draft(c, p.front, p.back); i.state = "ok"; this.onchange(i); } })
+      .catch((e) => ({ error: e.message, stop: true })).then(({ error, code }) => {
+        for (const i of next) if (i.state === "read") { i.error = error || "Not read."; i.state = i.tries < 2 && !["rate_limited", "pc_off", "auth", "setup"].includes(code) ? "wait" : "bad"; }
+        this.busy--; this.pump();
+      });
+    if (this.busy < 2) this.pump();
+  }
+  settled() { return new Promise((ok) => { const was = this.onchange, look = () => { was(); if (!this.open) { this.onchange = () => {}; ok(); } }; this.onchange = look; look(); }); }
+}
 let mode = "one", auto = store.get("auto") !== "0";
+const toCanvas = (b) => { const c = document.createElement("canvas"); c.width = b.width; c.height = b.height; c.getContext("2d").drawImage(b, 0, 0); b.close(); return c; };
+
 function scanScreen() {
-  const cam = new Camera(), shots = { front: null, back: null };
-  let side = "front", working = false, armed = true, glance = null, steady = 0, was = null, torch = false, timer;
-  const say = h("p", { class: "say", "aria-live": "polite" }), ring = h("div", { class: "ring" }), slots = h("div", { class: "slots" }), problem = h("div", { class: "problem", hidden: true });
-  const shutter = h("button", { class: "shutter", "aria-label": "Take the picture", onclick: () => shoot() });
+  const cam = new Camera(), round = new Round(), agent = new Worker(new URL("./scan-worker.js", import.meta.url), { type: "module" });
+  let side = "front", fronts = null, torch = false, idle = true, alive = true, news = "", newsAt = 0;
+  const say = h("p", { class: "say", "aria-live": "polite" }), problem = h("div", { class: "problem", hidden: true }), strip = h("div", { class: "strip" });
+  const NS = "http://www.w3.org/2000/svg", ring = document.createElementNS(NS, "svg"); ring.setAttribute("viewBox", "0 0 100 100"); ring.setAttribute("class", "halo");
+  ring.innerHTML = '<circle cx="50" cy="50" r="48"/><circle class="arc" cx="50" cy="50" r="48" pathLength="1"/>'; const arc = ring.lastChild;
+  const dots = h("div", { class: "dots" });
+  const shutter = h("button", { class: "shutter", "aria-label": "Take it now", onclick() { cam.live ? agent.postMessage({ type: "force" }) : toast("The camera isn't ready. Allow it, or pick a photo from your gallery."); } });
   const modes = h("div", { class: "seg", role: "group", "aria-label": "How many coins" }), extras = h("div", { class: "row between extras" });
+  const review = h("button", { class: "review", hidden: true, onclick: finish });
   const lamp = h("button", { class: "glass", hidden: true, onclick() { torch = !torch; cam.light(torch); lamp.setAttribute("aria-pressed", String(torch)); } }, "Light");
-  const hands = h("button", { class: "glass", onclick() { auto = !auto; store.set("auto", auto ? "1" : "0"); draw(); } });
-  const text = () => mode === "one" ? (side === "front" ? "Place the coin in the circle, front up" : "Now turn the coin over") : (side === "front" ? "Lay the coins apart, fronts up, all in view" : "Turn each coin over in its own place");
+  const hands = h("button", { class: "glass", onclick() { auto = !auto; store.set("auto", auto ? "1" : "0"); agent.postMessage({ type: "auto", auto }); draw(); } });
+  const words = (phase) => mode === "one"
+    ? phase === "back" ? "Got it. Turn the coin over" : phase === "next" ? "Done. Show the next coin" : round.items.length ? "Show the next coin" : "Show a coin. You can keep moving"
+    : side === "front" ? "Lay the coins apart, fronts up, all in view" : "Now turn every coin over in its place";
+  function tell(text) { if (say.textContent !== text) say.textContent = text; }
   function draw() {
-    say.textContent = text(); hands.textContent = auto ? "Auto on" : "Auto off"; hands.setAttribute("aria-pressed", String(auto)); hands.hidden = mode === "many";
-    ring.hidden = mode === "many"; ring.classList.remove("found", "take");
-    modes.replaceChildren(...[["one", "One coin"], ["many", "Many coins"]].map(([k, t]) => h("button", { "aria-pressed": String(mode === k), onclick() { if (working || mode === k) return; mode = k; reset(); } }, t)));
-    slots.replaceChildren(...["front", "back"].map((s) => h("button", { class: "mini" + (s === side ? " now" : ""), "aria-label": shots[s] ? `Retake the ${s}` : s, onclick() { if (!working && shots[s]) { shots[s] = null; side = s; armed = true; steady = 0; draw(); } } }, shots[s] ? shrink(mode === "one" ? crop(shots[s], biggest(shots[s]), 160) : shots[s], 160) : s === "front" ? "Front" : "Back")));
-    extras.replaceChildren(picker("Gallery", "image/*", async (f) => { try { take(await photoToCanvas(f)); } catch (e) { toast(e.message); } }, "btn glass"), mode === "many" ? picker("Film instead", "video/*", film, "btn glass", true) : "");
+    hands.textContent = auto ? "Auto on" : "Auto off"; hands.setAttribute("aria-pressed", String(auto));
+    modes.replaceChildren(...[["one", "One by one"], ["many", "All at once"]].map(([k, t]) => h("button", { "aria-pressed": String(mode === k), onclick() { if (mode === k) return; mode = k; reset(); } }, t)));
+    extras.replaceChildren(picker("Gallery", "image/*", still, "btn glass"), mode === "many" ? picker("Film instead", "video/*", film, "btn glass", true) : fronts ? h("button", { class: "glass", onclick: reset }, "Redo the front") : "");
+    list();
   }
-  function reset() { shots.front = shots.back = null; side = "front"; armed = true; steady = 0; was = null; cam.zoom(mode === "one" ? 2 : 1); draw(); }
-  async function shoot() {
-    if (working) return;
-    if (!cam.live) return toast("The camera isn't ready. Allow it, or pick a photo from your gallery.");
-    working = true; ring.classList.add("take"); say.textContent = "Hold still";
-    try { const seen = cam.glance(), pic = await cam.shoot(); buzz(30); flash(); glance = seen; working = false; take(pic); }
-    catch { working = false; draw(); toast("The picture didn't work. Try again."); }
+  function list() {
+    strip.replaceChildren(...round.items.map((i) => h("button", { class: "bead " + i.state, "aria-label": i.coin ? `${i.coin.title}. Remove?` : i.state === "bad" ? "Not read. Remove?" : "Being read", async onclick() { if (await ask(i.coin ? `Remove ${i.coin.title}?` : "Remove this coin?", "Remove", "Keep it")) round.drop(i); } }, i.dot ??= shrink(i.pair.front, 120))), fronts && mode === "one" ? h("span", { class: "bead half" }, shrink(fronts, 120)) : "");
+    strip.scrollLeft = 1e5;
+    review.hidden = !round.items.length; review.textContent = `Review ${round.items.length}`;
   }
-  const flash = () => { if (!calm.matches) view_.animate([{ filter: "brightness(2.2)" }, { filter: "none" }], { duration: 260 }); };
-  function take(pic) {
-    shots[side] = pic;
-    const next = !shots.front ? "front" : !shots.back ? "back" : null;
-    if (next) { side = next; armed = !glance; steady = 0; was = null; return draw(); }
-    draw(); mode === "one" ? readOne(shots) : findMany(shots);
-  }
-  async function film(file) {
-    working = true;
-    try {
-      const frames = await videoToFrames(file, (p) => (say.textContent = `Finding the sharpest moment, ${Math.round(p * 100)}%`));
-      working = false;
-      if (frames.length < 2) return take(frames[0]);
-      const d = sheet("Pick the sharpest picture that shows every coin", h("div", { class: "frames" }, frames.map((f, i) => h("button", { "aria-label": `Picture ${i + 1}`, onclick() { d.close(); take(f); } }, shrink(f, 480)))));
-      draw();
-    } catch (e) { working = false; draw(); toast(e.message); }
-  }
-  // Watches the live picture: the ring lights up on a coin, and takes it once it stops moving.
-  function watch() {
-    timer = setTimeout(watch, mode === "one" ? 280 : 800);
-    if (working || !cam.live || document.hidden || document.querySelector("dialog")) return;
-    if (mode === "many") { const n = cam.coins(360).length; say.textContent = text() + (n ? `. ${plural(n, "coin")} seen` : ""); return; }
-    if (!armed && glance) { // wait until the coin has really been moved before taking the second side
-      const g = cam.glance(); if (g.reduce((s, x, i) => s + Math.abs(x - glance[i]), 0) / g.length > 16) armed = true;
+  round.onchange = (i) => { if (i?.coin) { news = `${i.coin.title || "Coin"}${i.coin.year ? ", " + i.coin.year : ""}: ${euro(i.coin.value_eur)}`; newsAt = Date.now(); tell(news); } list(); };
+  function reset() { side = "front"; fronts = null; agent.postMessage({ type: "reset", mode, auto }); cam.zoom(mode === "one" ? 1.6 : 1); ring.style.opacity = 0; dots.replaceChildren(); tell(words("front")); draw(); }
+  const place = (x, y, r, el) => { // from picture position to screen position: the view crops the picture to fill
+    const v = cam.video, W = view_.clientWidth, H = view_.clientHeight, s = Math.max(W / v.videoWidth, H / v.videoHeight), d = r * v.videoWidth * s * 2.06;
+    el.style.width = el.style.height = d + "px"; el.style.transform = `translate(${x * v.videoWidth * s - (v.videoWidth * s - W) / 2 - d / 2}px, ${y * v.videoHeight * s - (v.videoHeight * s - H) / 2 - d / 2}px)`;
+  };
+  agent.onmessage = ({ data: m }) => {
+    if (!alive) return;
+    if (m.type === "ready") { idle = true; return; }
+    if (m.type === "see") {
+      if (m.coins) { while (dots.children.length < m.coins.length) dots.append(h("i")); while (dots.children.length > m.coins.length) dots.lastChild.remove(); m.coins.forEach(([y0, x0, y1, x1], i) => cam.live && place((x0 + x1) / 2000, (y0 + y1) / 2000, (x1 - x0) / 2000, dots.children[i])); tell(words() + (m.coins.length ? `. ${plural(m.coins.length, "coin")} seen` : "")); return; }
+      ring.style.opacity = m.coin && cam.live ? 1 : 0; ring.classList.toggle("done", m.phase === "next");
+      if (m.coin && cam.live) place(m.coin.x, m.coin.y, m.coin.r, ring);
+      arc.style.strokeDasharray = `${m.done} 1`;
+      if (Date.now() - newsAt > 1800) tell(words(m.phase));
     }
-    const b = cam.coins(240).sort((p, q) => (q[2] - q[0]) - (p[2] - p[0]))[0], v = cam.video;
-    const ok = b && Math.min((b[2] - b[0]) * v.videoHeight, (b[3] - b[1]) * v.videoWidth) / 1000 > Math.min(v.videoWidth, v.videoHeight) * .24;
-    ring.classList.toggle("found", !!ok && armed);
-    if (!ok || !armed) { steady = 0; was = null; return; }
-    const moved = was ? Math.max(...b.map((x, i) => Math.abs(x - was[i]))) : 999; was = b;
-    steady = moved < 22 ? steady + 1 : 0;
-    if (auto && steady >= 4) { steady = 0; shoot(); }
+    if (m.type === "side") { fronts = toCanvas(m.pic); side = "back"; buzz(35); pulse(); newsAt = 0; draw(); }
+    if (m.type === "coin") { fronts = null; side = "front"; buzz([25, 50, 25]); pulse(); newsAt = 0; round.add(toCanvas(m.front), toCanvas(m.back)); draw(); }
+    if (m.type === "tray") { buzz([25, 50, 25]); findMany({ front: toCanvas(m.front), back: toCanvas(m.back) }); }
+  };
+  agent.onerror = () => toast("The scanning agent couldn't start. Close Esergo and open it again.");
+  const pulse = () => { if (!calm.matches) view_.animate([{ filter: "brightness(1.9)" }, { filter: "none" }], { duration: 240 }); };
+  async function pump() { // hands the agent a new frame the moment it has finished the last one
+    if (!alive) return;
+    if (idle && cam.live && !document.hidden && !document.querySelector("dialog")) {
+      idle = false;
+      try { const image = await cam.grab(); agent.postMessage({ type: "frame", image, now: performance.now() }, [image]); } catch { idle = true; }
+    }
+    "requestVideoFrameCallback" in cam.video && cam.live && !document.hidden ? cam.video.requestVideoFrameCallback(pump) : setTimeout(pump, 120);
+  }
+  async function still(file) { try { const image = await createImageBitmap(await photoToCanvas(file)); agent.postMessage({ type: "frame", image, now: performance.now(), still: true }, [image]); } catch (e) { toast(e.message); } }
+  async function film(file) {
+    try {
+      const frames = await videoToFrames(file, (p) => { newsAt = Date.now(); tell(`Finding the sharpest moment, ${Math.round(p * 100)}%`); });
+      const use = async (f) => { const image = await createImageBitmap(f); agent.postMessage({ type: "frame", image, now: performance.now(), still: true }, [image]); };
+      if (frames.length < 2) return use(frames[0]);
+      const d = sheet("Pick the sharpest picture that shows every coin", h("div", { class: "frames" }, frames.map((f, i) => h("button", { "aria-label": `Picture ${i + 1}`, onclick() { d.close(); use(f); } }, shrink(f, 480)))));
+    } catch (e) { toast(e.message); }
   }
   async function open() {
     problem.hidden = true; view_.classList.remove("off"); say.hidden = false;
-    try { await cam.open(); if (!cam.stream) return; lamp.hidden = !cam.torch; cam.zoom(mode === "one" ? 2 : 1); }
+    try { await cam.open(); if (!cam.stream) return; lamp.hidden = !cam.torch; cam.zoom(mode === "one" ? 1.6 : 1); }
     catch (e) {
       problem.replaceChildren(h("h2", {}, "The camera is off"), h("p", {}, e.message), h("button", { onclick: open }, "Allow the camera"), h("p", { class: "small" }, "You can also pick photos from your gallery."));
       problem.hidden = false; view_.classList.add("off"); say.hidden = true;
     }
   }
+  async function finish() {
+    const items = round.items;
+    if (round.open) { const s = readingScreen(items.map((i) => i.pair)); s.status(`Finishing the last ${plural(round.open, "coin")}`, items.length - round.open); await round.settled(); if (!s.here()) return; }
+    const good = round.items.filter((i) => i.coin).map((i) => i.coin), bad = round.items.filter((i) => !i.coin);
+    if (good.length === 1 && !bad.length) return coinScreen(good[0], { fresh: true });
+    resultsScreen(good, bad.map((i) => i.pair), bad[0]?.error ?? "");
+  }
+  const leave = async () => { if (!round.items.length || await ask(`Leave without saving ${plural(round.items.length, "coin")}?`, "Leave", "Keep scanning")) homeScreen(true); };
   const wake = () => { if (!document.hidden && !cam.live) open(); };
   document.addEventListener("visibilitychange", wake);
-  const view_ = h("div", { class: "view" }, cam.video, ring);
-  onLeave(() => { clearTimeout(timer); document.removeEventListener("visibilitychange", wake); cam.close(); });
-  show("scan", () => homeScreen(true), view_, h("header", { class: "bar" }, h("button", { class: "glass", onclick: () => homeScreen(true) }, "Close"), h("span", { class: "grow" }), hands, lamp),
-    say, problem, h("div", { class: "deck" }, extras, h("div", { class: "row between" }, slots, shutter, h("span", { class: "balance" })), modes));
-  draw(); open(); watch();
+  let lock; navigator.wakeLock?.request("screen").then((l) => (lock = l), () => {});
+  const view_ = h("div", { class: "view" }, cam.video, dots, ring);
+  onLeave(() => { alive = false; agent.terminate(); document.removeEventListener("visibilitychange", wake); cam.close(); lock?.release().catch(() => {}); });
+  show("scan", leave, view_, h("header", { class: "bar" }, h("button", { class: "glass", onclick: leave }, "Close"), h("span", { class: "grow" }), hands, lamp),
+    say, problem, h("div", { class: "deck" }, strip, extras, h("div", { class: "row between" }, h("span", { class: "balance" }), shutter, h("span", { class: "balance end" }, review)), modes));
+  reset(); open(); pump();
 }
 
 /** Coins turning in the light while they are read. */
@@ -373,21 +414,6 @@ function readingScreen(pairs) {
   const mine = app.firstChild;
   return { here: () => app.contains(mine), status(t, n) { status.textContent = t; bar.value = n; const p = pairs[Math.min(n, pairs.length - 1)]; if (n && mine.isConnected) spin.set(p.front, p.back); } };
 }
-function readOne(shots) {
-  const cut = (c) => crop(c, biggest(c), 1024);
-  readPair({ front: cut(shots.front), back: cut(shots.back) });
-}
-async function readPair(pair) {
-  const s = readingScreen([pair]); let got = null, error = "";
-  try { const out = await awake(() => reader.read([pair], { done: (p, c) => (got = draft(c, p.front, p.back)), status: (t) => s.status("Looking for the date, the lettering and the wear", 0) })); error = out.error; } catch (e) { error = e.message; }
-  notify(got ? "Your coin has been read." : "The coin couldn't be read.");
-  if (!s.here()) return;
-  if (got) { buzz([20, 60, 40]); return coinScreen(got, { fresh: true }); }
-  const f = stageless(pair);
-  show("reading", () => homeScreen(), f, h("h1", {}, "Not read yet"), h("p", { class: "lead" }, error || "Something went wrong."), h("div", { class: "row" }, h("button", { class: "plain grow", onclick: () => scanScreen() }, "New pictures"), h("button", { class: "grow", onclick: () => readPair(pair) }, "Try again")));
-}
-const stageless = (p) => stage({ front: p.front, back: p.back }).el;
-
 async function findMany(shots) {
   await new Promise((r) => setTimeout(r, 40)); // let the last picture appear first
   const f = shots.front, b = shots.back, a = findCoins(f), z = findCoins(b);
@@ -429,6 +455,16 @@ function draft(c, front, back) {
   return Object.assign(d, priceFor(d.prices, d.grade, d.details?.face_eur));
 }
 const doubt = (c) => c.warning || (c.same_coin === false && "These two sides may be different coins.") || (c.confidence < .7 && "Not sure about this one. Check it.") || (!c.year && "The year couldn't be read.");
+/** Adds a scanned coin that is already in the collection to its count. */
+async function addTo(old, n = 1) {
+  const { data, error } = await db.from("coins").update({ quantity: Math.min(9999, old.quantity + n) }).eq("id", old.id).select().single();
+  if (error) throw new Error("The count couldn't be changed: " + error.message);
+  Object.assign(old, data);
+}
+const counter = (c, changed) => { // - 3 +
+  const out = h("output", {}, c.quantity), set = (d) => { c.quantity = Math.min(9999, Math.max(1, (Number(c.quantity) || 1) + d)); out.textContent = c.quantity; buzz(8); changed?.(); };
+  return h("div", { class: "count", role: "group", "aria-label": "How many you have" }, h("button", { type: "button", "aria-label": "One less", onclick: () => set(-1) }, "\u2212"), out, h("button", { type: "button", "aria-label": "One more", onclick: () => set(1) }, "+"));
+};
 const twin = (c) => c.numista_type_id && coins.find((x) => x.numista_type_id === c.numista_type_id && x.year === c.year && (x.mint_mark || "") === (c.mint_mark || ""));
 const range = (c) => c.value_source === "numista" && c.value_low !== c.value_high ? `${euro(c.value_low)} to ${euro(c.value_high)}, depending on condition` : c.value_source === "face" ? "Face value" : c.value_source === "manual" ? "Your own value" : "";
 
@@ -446,7 +482,7 @@ function resultsScreen(list, failed = [], error = "") {
     box.replaceChildren(...list.map((c, i) => h("article", { class: "result" }, h("div", { class: "duo" }, disc(copy(c.front)), disc(copy(c.back))),
       h("div", { class: "tight" }, h("h2", {}, [c.title || "Unknown coin", c.year].filter(Boolean).join(", ")), h("p", { class: "soft small" }, c.country),
         h("p", { class: "v" }, euro(c.value_eur)), c.grade && h("p", { class: "small" }, `${GRADE_NAMES[c.grade]} (${c.grade.toUpperCase()}). ${c.grade_notes || ""}`),
-        doubt(c) && h("p", { class: "warn small" }, doubt(c)), twin(c) && h("p", { class: "small" }, "You already have this coin. Saving adds a second entry."),
+        doubt(c) && h("p", { class: "warn small" }, doubt(c)), twin(c) && h("p", { class: "small" }, `You already have ${twin(c).quantity}. Saving adds to that count.`), counter(c),
         h("div", { class: "row" }, h("button", { class: "text", onclick: () => coinScreen(c, { done: () => resultsScreen(list, failed, error) }) }, "Look closer"),
           h("button", { class: "text danger", onclick() { list.splice(i, 1); draw(); } }, "Discard"))))));
   }
@@ -464,6 +500,7 @@ async function retryFailed(list, failed) {
 
 const row = (c) => Object.fromEntries(COLUMNS.map((k) => [k, c[k] === "" || c[k] === undefined ? (k === "title" ? "" : k === "quantity" ? 1 : null) : c[k]]));
 async function saveNew(c) {
+  const have = twin(c); if (have) return addTo(have, c.quantity || 1);
   c.id ??= crypto.randomUUID();
   const paths = { front_path: `${user.id}/${c.id}-front.jpg`, back_path: `${user.id}/${c.id}-back.jpg` };
   for (const side of ["front", "back"]) {
@@ -505,11 +542,12 @@ function coinScreen(coin, { fresh = false, done = null } = {}) {
     const manual = h("input", { type: "number", min: 0, step: "0.01", inputmode: "decimal", value: c.value_source === "manual" ? c.value_eur : "", placeholder: "Catalogue price",
       onchange(e) { const v = e.target.value; dirty = true; if (v === "") { c.value_source = null; reprice(); } else Object.assign(c, { value_eur: Number(v), value_low: Number(v), value_high: Number(v), value_source: "manual" }); draw(); } });
     const look = h("button", { class: "plain", onclick: () => busy(look, "Looking up", () => relook()) }, "Look up again");
+    const worth = () => c.quantity > 1 && c.value_eur != null ? `${c.quantity} together: ${euro(c.value_eur * c.quantity)}` : c.quantity > 1 ? `${c.quantity} pieces` : "", many = h("p", { class: "v" }, worth());
     const plain = saved ? [urls[coin.front_path], urls[coin.back_path]] : [coin.front, coin.back].map((x) => shrink(x, 700));
     body.replaceChildren(h("div", { class: "title" }, h("h1", {}, c.title || "Unknown coin"), h("p", { class: "year" }, c.year ?? "No year")),
       h("div", { class: "tight" }, h("p", { class: "worth" }, euro(c.value_eur)), range(c) && h("p", { class: "soft" }, range(c)),
         c.value_eur == null && h("p", { class: "soft" }, d.pending ? "The price can be fetched later from the collection." : "Numista has no price for this coin, or the match needs correcting below."),
-        !saved && doubt(c) && h("p", { class: "warn" }, doubt(c)), !saved && twin(c) && h("p", { class: "soft" }, "You already have this coin. Saving adds a second entry.")),
+        !saved && doubt(c) && h("p", { class: "warn" }, doubt(c)), !saved && twin(c) && h("p", { class: "soft" }, `You already have ${twin(c).quantity}. Saving adds to that count.`), counter(c, () => { dirty = true; many.textContent = worth(); }), many),
       h("section", { class: "stack" }, h("h2", {}, "Condition"),
         h("div", { class: "grades" }, GRADES.map((g) => h("button", { type: "button", "aria-pressed": String(c.grade === g), "aria-label": GRADE_NAMES[g], onclick() { if (c.grade !== g) { dirty = true; c.grade = g; c.grade_notes = ""; c.grade_confidence = null; buzz(10); } reprice(); draw(); } },
           g.toUpperCase(), h("small", {}, c.prices?.[g] ? (c.prices[g] >= 100 ? "€" + Math.round(c.prices[g]) : "€" + Number(c.prices[g]).toFixed(2)) : "")))),
@@ -523,7 +561,7 @@ function coinScreen(coin, { fresh = false, done = null } = {}) {
           t.front && h("img", { src: t.front, alt: "", loading: "lazy" }), t.back && h("img", { src: t.back, alt: "", loading: "lazy" }), h("span", {}, `${t.title}, ${t.issuer}, ${t.min_year ?? "?"} to ${t.max_year ?? "?"}`)); return b; }))),
       fold("fix", "Correct the details", h("div", { class: "stack" }, field("title", "Name"), h("div", { class: "two" }, field("country", "Country"), field("denomination", "Denomination")),
         h("div", { class: "two" }, field("year", "Year", { type: "number", step: 1 }), field("mint_mark", "Mint mark")), h("div", { class: "two" }, field("currency", "Currency"), field("metal", "Metal")), look)),
-      fold("own", "Quantity, notes and your own value", h("div", { class: "stack" }, h("div", { class: "two" }, field("quantity", "How many", { type: "number", min: 1, max: 9999, step: 1 }), h("label", { class: "field" }, "Your value (€)", manual)), field("notes", "Notes")))),
+      fold("own", "Notes and your own value", h("div", { class: "stack" }, h("label", { class: "field" }, "Your value for one coin (€)", manual), field("notes", "Notes")))),
       saved && h("button", { class: "text danger", onclick: remove }, "Delete this coin"));
   }
   async function remove() {

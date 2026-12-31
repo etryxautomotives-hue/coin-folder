@@ -42,7 +42,8 @@ Never put the Gemini, Numista or Supabase **secret** keys in GitHub. The publish
 
 ## Scanning tips
 - Use soft, even light and a plain, coloured background such as a dark cloth. Silver coins on white paper are the hardest to find. Glare hides wear.
-- With "Auto on", the picture is taken once the coin is still. Turn the coin over and it takes the back.
+- With "Auto on" you can keep moving. The scanning agent (`docs/js/agent.js`) follows the coin on every video frame, keeps the sharpest view of each side, and notices when you turn it over or show the next one. Finished coins are read in the background.
+- Scanning a coin you already have adds to its count.
 - For many coins, keep space between them and flip each one in its own place.
 - For a coin worth real money, scan it alone. Close-ups give a better grade.
 - If a video won't open, turn off HEVC in the camera settings or use a photo.

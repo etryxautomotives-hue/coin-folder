@@ -3,7 +3,7 @@
 //
 // Secrets to set: NUMISTA_API_KEY (prices and details)
 // Optional:       GEMINI_API_KEY (backup for when your PC is off),
-//                 GEMINI_MODELS (comma separated, best first)
+//                 GEMINI_MODELS (comma separated, tried in this order)
 // If you install this for yourself, put your own user id in OWNER_ID, or set the ALLOWED_EMAIL secret.
 const OWNER_ID = "398766c5-f7d6-463e-bdc6-7bc32e7c76e8"; // an id, not a secret
 
@@ -19,7 +19,7 @@ function typedKey(k: string): string {
   } catch { /* names can't be listed here */ }
   return "";
 }
-const MODELS = (env("GEMINI_MODELS") || "gemini-3.8-flash,gemini-3.5-flash-lite")
+const MODELS = (env("GEMINI_MODELS") || "gemini-3.5-flash-lite,gemini-3.8-flash")
   .split(",").map((s) => s.trim()).filter(Boolean);
 const MAX_COINS = 6;
 const MAX_IMAGE = 3_000_000; // base64 characters
@@ -75,17 +75,17 @@ function checkImage(i: unknown): Img {
   return { data };
 }
 
-/** patience: how long a model gets before the next, lighter one takes over. */
-async function gemini(parts: unknown[], schema: unknown, patience = 15_000, models = MODELS): Promise<any> {
+/** patience: how long a model gets before the next one takes over. */
+async function gemini(parts: unknown[], schema: unknown, patience = 15_000): Promise<any> {
   const key = typedKey("GEMINI_API_KEY");
   if (!key) throw new AppError("pc_off", "No coin reader is on. Start the scanner on your PC, or add a free Gemini key in Supabase.", 503);
   let limited = false, last = "";
-  for (const [i, model] of models.entries()) {
+  for (const [i, model] of MODELS.entries()) {
     const call = (config: unknown) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: config }),
-      signal: AbortSignal.timeout(i < models.length - 1 ? patience : 60_000),
+      signal: AbortSignal.timeout(i < MODELS.length - 1 ? patience : 60_000),
     });
     const config = { responseMimeType: "application/json", responseSchema: schema };
     const began = Date.now();
@@ -294,7 +294,7 @@ async function choose(items: { i: number; coin: any; list: any[] }[]) {
     `Coin ${i}: ${JSON.stringify({ country: coin.country, denomination: coin.denomination, year: coin.year, metal: coin.metal, subject: coin.subject, inscriptions: coin.inscriptions })}\n` +
     list.map(({ t }) => `  id ${t.id}: ${t.title} | ${t.issuer?.name} | ${t.min_year}-${t.max_year}`).join("\n")).join("\n\n");
   const out = await gemini([{ text: "Match each coin to one catalogue entry. Use only the listed ids. Answer id 0 if none fits.\n\n" + text }],
-    { type: "ARRAY", items: { type: "OBJECT", properties: { index: Int, id: Int }, required: ["index", "id"] } }, 10_000, [...MODELS].reverse()); // the light model is quick and good enough here
+    { type: "ARRAY", items: { type: "OBJECT", properties: { index: Int, id: Int }, required: ["index", "id"] } }, 10_000);
   return new Map<number, number>((out ?? []).map((x: any) => [x.index, x.id]));
 }
 
