@@ -6,6 +6,9 @@ import { findCoins } from "./detect.js";
 import { recogniser } from "./recognise.js";
 import { coin3d, houseCoin } from "./coin3d.js";
 import { Camera, cameraState } from "./camera.js";
+import { rarity, achievements, byCountry, timeline } from "./insights.js";
+import { valueChart } from "./chart.js";
+import { SIZE, LAND, DOTS } from "./world.js";
 
 const app = document.getElementById("app");
 const COLUMNS = ["title", "country", "denomination", "currency", "year", "year_text", "mint_mark", "metal", "weight_g", "diameter_mm",
@@ -126,7 +129,7 @@ async function start() {
   reader = recogniser(db, scan);
   const { data } = await db.auth.getSession();
   user = data.session?.user;
-  db.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") { user = null; coins = []; urls = {}; loginScreen(); } });
+  db.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") { user = null; coins = []; urls = {}; values = null; loginScreen(); } });
   if (!user) return loginScreen();
   await enter();
 }
@@ -242,7 +245,7 @@ function homeScreen(keepScroll = false) {
   }
 
   const top = h("header", { class: "bar" }, h("span", { class: "mark" }, "Esergo"), h("button", { class: "text", onclick: menu }, "Menu"));
-  const dock = h("nav", { class: "dock" }, h("button", { onclick: () => scanScreen() }, coins.length ? "Scan coins" : "Scan my first coin"));
+  const dock = h("nav", { class: "dock" }, h("button", { class: "plain", onclick: discoverScreen }, "Discover"), h("button", { onclick: () => scanScreen() }, coins.length ? "Scan coins" : "Scan my first coin"));
   const [front, back] = ours();
   if (!coins.length) {
     return show("home empty", null, top, stage({ front, back, label: "Esergo coin. Tap to turn it over." }).el,
@@ -262,13 +265,14 @@ function homeScreen(keepScroll = false) {
     h("section", { class: "hero" }, hero.el, h("button", { class: "text star", onclick: () => open(star) }, [star.title, star.year].filter(Boolean).join(", "))),
     h("section", { class: "sum" }, h("h1", {}, "Total value of your collection"), sum, line), waiting.length > 0 && fetchPrices,
     h("div", { class: "tools" }, search, names.length > 1 && chips, sorts), part, list, dock);
-  draw();
+  draw(); newWins();
   if (keepScroll) window.scrollTo(0, scrollY);
 }
 function menu() {
   const pc = h("p", { class: "soft small" }, "Checking");
   reader.pcOnline().then((on) => (pc.textContent = on ? "On. Your PC reads the coins, without a limit." : "Off. Start the scanner on your PC for unlimited scans. Until then, Gemini's free tier is used if you added a key."));
-  const d = sheet("Menu", h("div", { class: "ask" }, h("div", {}, h("h3", {}, "PC scanner"), pc)), permissions(), installButton(),
+  const word = () => store.get("sound") === "0" ? "Off" : "On", quietly = h("button", { class: "small-btn plain", onclick() { store.set("sound", word() === "On" ? "0" : "1"); quietly.textContent = word(); chime(1); } }, word());
+  const d = sheet("Menu", h("div", { class: "ask" }, h("div", {}, h("h3", {}, "PC scanner"), pc)), permissions(), h("div", { class: "ask" }, h("h3", { class: "grow" }, "Sounds"), quietly), installButton(),
     coins.length > 0 && h("button", { class: "plain", onclick: exportCsv }, "Download the list as CSV"),
     h("button", { class: "plain", onclick() { d.close(); db.auth.signOut(); } }, "Sign out"));
 }
@@ -286,6 +290,79 @@ function exportCsv() {
   const url = URL.createObjectURL(new Blob([toCsv(filterCoins(coins, view))], { type: "text/csv" }));
   h("a", { href: url, download: "esergo-coins.csv" }).click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+// ---------- the valuation agent's records ----------
+let values = null, valuing = null;
+async function loadValues(fresh = false) {
+  if (values && !fresh) return values;
+  const all = [];
+  for (let from = 0; ; from += 1000) { const { data, error } = await db.from("coin_values").select("coin_id,day,kind,eur").order("id").range(from, from + 999); if (error) throw new Error("The recorded values couldn't be loaded: " + error.message); all.push(...data); if (data.length < 1000) break; }
+  return (values = all);
+}
+/** Tells the agent there is something new. It also runs by itself every night. */
+function revalue() { clearTimeout(valuing); valuing = setTimeout(() => db?.functions.invoke("valuer", { body: {} }).then(() => loadValues(true)).catch(() => {}), 1500); }
+const cash = (n, short) => n >= 1000 && short ? `€${+(n / 1000).toFixed(1)}k` : n >= 100 ? `€${Math.round(n)}` : short && Number.isInteger(n) ? `€${n}` : `€${n.toFixed(2)}`;
+const pct = (g) => `${(Math.abs(g) * 100).toFixed(1)}% a year`;
+
+// ---------- moments ----------
+let audio;
+function chime(level = 1) { // a coin ringing: a few high notes that don't quite fit together
+  if (store.get("sound") === "0") return;
+  try {
+    audio ??= new AudioContext(); audio.resume(); const t = audio.currentTime, out = audio.createGain(); out.gain.value = .16; out.connect(audio.destination);
+    const strike = (at, f) => [1, 2.32, 4.25, 6.63].forEach((k, i) => { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = f * k; g.gain.setValueAtTime(0, t + at); g.gain.linearRampToValueAtTime(.5 / (i + 1), t + at + .004); g.gain.exponentialRampToValueAtTime(.0001, t + at + 1.7 / (i + 1)); o.connect(g).connect(out); o.start(t + at); o.stop(t + at + 1.8); });
+    [1100, 1320, 1650, 2200].slice(0, level + 1).forEach((f, i) => strike(i * .13, f));
+  } catch { /* no sound on this device */ }
+}
+/** A rare coin gets the stage to itself for a moment. Only the best one of a round, and only once. */
+async function moment(list) {
+  const top = list.map((c) => ({ c, r: rarity(c) })).filter((x) => x.r?.rank >= 2 && !x.c.shown && !doubt(x.c)).sort((a, b) => b.r.rank - a.r.rank || (b.c.value_eur ?? 0) - (a.c.value_eur ?? 0))[0];
+  if (!top) return; top.c.shown = true;
+  await new Promise((done) => {
+    const { c, r } = top, coin = coin3d({ front: c.front, back: c.back, spin: true, label: c.title });
+    const d = h("dialog", { class: "moment rank" + r.rank, "aria-label": r.name }, h("div", { class: "rays", "aria-hidden": "true" }), coin.el, h("h1", {}, r.name), h("p", { class: "lead" }, [c.title, c.year].filter(Boolean).join(", ")), h("p", { class: "worth" }, euro(c.value_eur)), h("p", { class: "soft" }, r.why), h("button", { onclick: () => d.close() }, "Continue"));
+    d.addEventListener("close", () => { coin.stop(); d.remove(); done(); }); document.body.append(d); d.showModal(); chime(r.rank); buzz([30, 60, 30, 60, 90]); setTimeout(() => coin.spin(false), 2600);
+  });
+}
+const medal = (a) => h("div", { class: "medal" + (a.done ? " won" : "") }, h("span", { class: "seal", "aria-hidden": "true" }), h("div", { class: "grow" }, h("h3", {}, a.name), h("p", { class: "soft small" }, a.what), !a.done && a.goal > 1 && h("div", { class: "row" }, h("progress", { max: a.goal, value: a.have, "aria-label": `${a.name}: progress` }), h("span", { class: "small soft num" }, a.money ? `€${a.have} of €${a.goal}` : `${a.have} of ${a.goal}`))), a.done && h("span", { class: "ok small" }, "Earned"));
+function newWins() {
+  let seen = []; try { seen = JSON.parse(store.get("wins") || "[]"); } catch { /* start over */ }
+  const won = achievements(coins).filter((a) => a.done), fresh = won.filter((a) => !seen.includes(a.id)); if (!fresh.length) return;
+  store.set("wins", JSON.stringify([...new Set([...seen, ...won.map((a) => a.id)])]));
+  setTimeout(() => { if (document.body.dataset.scene !== "home" || document.querySelector("dialog")) return; chime(2); buzz([20, 50, 40]); sheet(fresh.length === 1 ? "Achievement earned" : `${fresh.length} achievements earned`, h("div", {}, fresh.map(medal))); }, 900);
+}
+
+// ---------- discover ----------
+let atlas = "world";
+function discoverScreen() {
+  const graph = h("div", { class: "stack" }, h("p", { class: "soft" }, "Loading the recorded values")), lit = byCountry(coins); let mean = false;
+  const pick = h("div", { class: "seg", role: "group", "aria-label": "What to show" });
+  function draw(rows) {
+    pick.replaceChildren(...[[false, "Whole collection"], [true, "Average coin"]].map(([k, t]) => h("button", { "aria-pressed": String(mean === k), onclick() { mean = k; draw(rows); } }, t)));
+    const d = timeline(coins, rows, { mean });
+    if (!d) return graph.replaceChildren(h("p", {}, "Save a coin with a price and its value appears here."));
+    const f = d.future.at(-1);
+    graph.replaceChildren(pick, h("p", {}, "In ten years: ", h("b", { class: "v" }, `${euro(f.lo)} to ${euro(f.hi)}`)), valueChart(h, d, cash),
+      h("p", { class: "soft small" }, `Face value in the year each coin came out is known for ${d.known} of ${d.of}. Between then and now no free source keeps prices, so that part is estimated. From now on an agent checks prices every night and records them, and the estimates improve with it. This is not financial advice.`));
+  }
+  if (coins.length) loadValues().then((rows) => { if (rows.length || !coins.length) return rows; revalue(); return rows; }).then(draw).catch((e) => graph.replaceChildren(h("p", { class: "warn" }, e.message)));
+  else graph.replaceChildren(h("p", {}, "Save a coin with a price and its value appears here."));
+
+  const NS = "http://www.w3.org/2000/svg", map = document.createElementNS(NS, "svg"), zoom = h("div", { class: "seg", role: "group", "aria-label": "Part of the world" });
+  map.setAttribute("class", "map"); map.setAttribute("role", "img"); map.setAttribute("aria-label", `World map. ${plural(lit.size, "country", "countries")} lit up.`);
+  const add = (tag, a, name) => { const e = document.createElementNS(NS, tag); for (const k in a) e.setAttribute(k, a[k]); if (lit.has(name)) { e.setAttribute("class", "lit"); e.addEventListener("click", () => land(name)); } map.append(e); };
+  for (const [n, d] of LAND) add("path", { d }, n); for (const [n, cx, cy] of DOTS) add("circle", { cx, cy, r: lit.has(n) ? 2.6 : 1.2 }, n);
+  const frame = () => { map.setAttribute("viewBox", atlas === "world" ? `0 0 ${SIZE.join(" ")}` : "452 52 168 104"); zoom.replaceChildren(...[["world", "World"], ["europe", "Europe"]].map(([k, t]) => h("button", { "aria-pressed": String(atlas === k), onclick() { atlas = k; frame(); } }, t))); }; frame();
+  const land = (name) => { const d = sheet(name, h("div", { class: "tray" }, lit.get(name).map((c) => h("button", { class: "slot", onclick() { d.close(); coinScreen(c, { from: discoverScreen }); } }, disc(urls[c.front_path]), h("span", { class: "t" }, c.title), h("span", { class: "soft" }, c.year ?? "No year"), h("span", { class: "v" }, euro(c.value_eur)))))); };
+  const all = achievements(coins), won = all.filter((a) => a.done), next = all.filter((a) => !a.done).sort((a, b) => b.have / b.goal - a.have / a.goal);
+  show("discover", () => homeScreen(true), h("header", { class: "bar" }, h("button", { class: "text", onclick: () => homeScreen(true) }, "Collection"), h("button", { class: "text", onclick: menu }, "Menu")),
+    h("h1", {}, "Discover"),
+    h("section", { class: "stack" }, h("h2", {}, "Value over time"), graph),
+    h("section", { class: "stack" }, h("h2", {}, plural(lit.size, "country lit up", "countries lit up")), map, zoom,
+      lit.size ? h("div", { class: "lands" }, [...lit].sort((a, b) => b[1].length - a[1].length).map(([n, l]) => h("button", { onclick: () => land(n) }, `${n}, ${l.reduce((s, c) => s + c.quantity, 0)}`))) : h("p", { class: "soft" }, "Every coin you scan lights up the country it came from.")),
+    h("section", { class: "stack" }, h("h2", {}, `Achievements, ${won.length} of ${all.length}`), h("div", {}, [...won.reverse(), ...next].map(medal))),
+    h("nav", { class: "dock" }, h("button", { onclick: () => scanScreen() }, "Scan coins")));
 }
 
 // ---------- scanning ----------
@@ -391,6 +468,7 @@ function scanScreen() {
     const items = round.items;
     if (round.open) { const s = readingScreen(items.map((i) => i.pair)); s.status(`Finishing the last ${plural(round.open, "coin")}`, items.length - round.open); await round.settled(); if (!s.here()) return; }
     const good = round.items.filter((i) => i.coin).map((i) => i.coin), bad = round.items.filter((i) => !i.coin);
+    await moment(good); if (!alive && !app.querySelector(".reading")) return;
     if (good.length === 1 && !bad.length) return coinScreen(good[0], { fresh: true });
     resultsScreen(good, bad.map((i) => i.pair), bad[0]?.error ?? "");
   }
@@ -446,7 +524,7 @@ async function identifyMany(pairs) {
   const { failed, error } = await awake(() => reader.read(pairs, { done: (p, c) => done.push(Object.assign(draft(c, p.front, p.back), { at: pairs.indexOf(p) })), status: s.status }));
   notify(`${plural(done.length, "coin")} read${failed.length ? `, ${failed.length} not read` : ""}.`);
   if (!s.here()) return;
-  buzz([20, 60, 40]); resultsScreen(done.sort((a, b) => a.at - b.at), failed, error);
+  buzz([20, 60, 40]); await moment(done); resultsScreen(done.sort((a, b) => a.at - b.at), failed, error);
 }
 
 // ---------- results ----------
@@ -459,7 +537,7 @@ const doubt = (c) => c.warning || (c.same_coin === false && "These two sides may
 async function addTo(old, n = 1) {
   const { data, error } = await db.from("coins").update({ quantity: Math.min(9999, old.quantity + n) }).eq("id", old.id).select().single();
   if (error) throw new Error("The count couldn't be changed: " + error.message);
-  Object.assign(old, data);
+  Object.assign(old, data); revalue();
 }
 const counter = (c, changed) => { // - 3 +
   const out = h("output", {}, c.quantity), set = (d) => { c.quantity = Math.min(9999, Math.max(1, (Number(c.quantity) || 1) + d)); out.textContent = c.quantity; buzz(8); changed?.(); };
@@ -509,12 +587,12 @@ async function saveNew(c) {
   }
   const { data, error } = await db.from("coins").upsert({ id: c.id, ...row(c), ...paths }).select().single();
   if (error) throw new Error("The coin couldn't be saved: " + error.message);
-  coins.push(data); await signPhotos([data]);
+  coins.push(data); await signPhotos([data]); revalue();
 }
 
 // ---------- one coin ----------
 // saved coin: changes are kept when you leave. fresh: a single scan, not saved yet. done: a coin from a batch, not saved yet.
-function coinScreen(coin, { fresh = false, done = null } = {}) {
+function coinScreen(coin, { fresh = false, done = null, from = null } = {}) {
   const saved = !fresh && !done;
   let c = structuredClone(Object.fromEntries(Object.entries(coin).filter(([k]) => k !== "front" && k !== "back"))), dirty = false;
   const reprice = () => { if (c.value_source !== "manual") Object.assign(c, priceFor(c.prices, c.grade, c.details?.face_eur)); };
@@ -522,7 +600,7 @@ function coinScreen(coin, { fresh = false, done = null } = {}) {
   const metal = stage({ front: hf, back: hb });
   if (saved) { metal.el.classList.add("wait"); Promise.all([picture(urls[coin.front_path]), picture(urls[coin.back_path])]).then(([f, b]) => metal.set(f, b)).catch(() => toast("The photos couldn't be loaded.")).finally(() => metal.el.classList.remove("wait")); }
   const field = (k, label, props = {}) => h("label", { class: "field" }, label, h("input", { value: c[k] ?? "", oninput(e) { dirty = true; c[k] = props.type === "number" ? (e.target.value === "" ? null : Number(e.target.value)) : e.target.value; }, ...props }));
-  const body = h("div", { class: "stack" });
+  const body = h("div", { class: "stack" }), rank = rarity(coin);
   const tidy = () => { c.quantity = Math.min(9999, Math.max(1, Math.round(Number(c.quantity) || 1))); c.year = c.year == null ? null : Math.trunc(c.year); };
 
   async function relook(type_id) {
@@ -533,6 +611,12 @@ function coinScreen(coin, { fresh = false, done = null } = {}) {
     dirty = true; reprice(); draw();
     toast(found.warning || (Object.keys(c.prices ?? {}).length ? "Details and price updated." : "Details updated. Numista has no price for this year."));
   }
+  const past = h("section", { class: "stack" });
+  if (saved && coin.value_eur != null) loadValues().then((rows) => {
+    const d = timeline([coin], rows); if (!d) return; const g = d.growth, f = d.future.at(-1), up = g.growth != null && g.growth >= 0;
+    past.replaceChildren(h("h2", {}, "Value over time"), h("p", {}, d.starts ? `It came out worth ${euro(d.starts.v)} and is worth ${euro(g.now)} today` + (g.growth != null && Math.abs(g.growth) >= .0005 ? `, ${up ? "up" : "down"} about ${pct(g.growth)}.` : ".") : "Its value when it came out isn't known."),
+      h("p", {}, "In ten years: ", h("b", { class: "v" }, `${euro(f.lo)} to ${euro(f.hi)}`)), valueChart(h, d, cash), h("p", { class: "soft small" }, "The dashed parts are estimates. Old money is converted to euros at the official or earliest known rate, without inflation."));
+  }).catch(() => {});
   const opened = new Set(c.numista_type_id ? [] : ["match", "fix"]);
   const fold = (id, title, ...kids) => { const d = h("details", { open: opened.has(id) }, h("summary", {}, title), ...kids); d.addEventListener("toggle", () => d.open ? opened.add(id) : opened.delete(id)); return d; };
   function draw() {
@@ -544,7 +628,7 @@ function coinScreen(coin, { fresh = false, done = null } = {}) {
     const look = h("button", { class: "plain", onclick: () => busy(look, "Looking up", () => relook()) }, "Look up again");
     const worth = () => c.quantity > 1 && c.value_eur != null ? `${c.quantity} together: ${euro(c.value_eur * c.quantity)}` : c.quantity > 1 ? `${c.quantity} pieces` : "", many = h("p", { class: "v" }, worth());
     const plain = saved ? [urls[coin.front_path], urls[coin.back_path]] : [coin.front, coin.back].map((x) => shrink(x, 700));
-    body.replaceChildren(h("div", { class: "title" }, h("h1", {}, c.title || "Unknown coin"), h("p", { class: "year" }, c.year ?? "No year")),
+    body.replaceChildren(h("div", { class: "title" }, rank && h("p", { class: "find" }, `${rank.name}. ${rank.why}`), h("h1", {}, c.title || "Unknown coin"), h("p", { class: "year" }, c.year ?? "No year")),
       h("div", { class: "tight" }, h("p", { class: "worth" }, euro(c.value_eur)), range(c) && h("p", { class: "soft" }, range(c)),
         c.value_eur == null && h("p", { class: "soft" }, d.pending ? "The price can be fetched later from the collection." : "Numista has no price for this coin, or the match needs correcting below."),
         !saved && doubt(c) && h("p", { class: "warn" }, doubt(c)), !saved && twin(c) && h("p", { class: "soft" }, `You already have ${twin(c).quantity}. Saving adds to that count.`), counter(c, () => { dirty = true; many.textContent = worth(); }), many),
@@ -554,6 +638,7 @@ function coinScreen(coin, { fresh = false, done = null } = {}) {
         c.grade && h("p", {}, `${GRADE_NAMES[c.grade]}: ${GRADE_HELP[c.grade].toLowerCase()}.`), c.grade_notes && h("p", { class: "soft" }, c.grade_notes),
         c.grade_confidence != null && c.grade_confidence < .6 && h("p", { class: "warn" }, "The photos don't settle the grade. Compare it by eye."),
         fold("flat", "See the plain photos", h("div", { class: "duo flat" }, plain.map((x, i) => x instanceof HTMLCanvasElement ? x : h("img", { src: x, alt: i ? "Back" : "Front" }))))),
+      saved && past,
       facts.length > 0 && h("section", { class: "stack" }, h("h2", {}, "About this coin"), h("dl", {}, facts.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
         c.numista_url && /^https:\/\/en\.numista\.com\/\d+$/.test(c.numista_url) && h("a", { href: c.numista_url, target: "_blank", rel: "noopener" }, `Data and prices from Numista, N# ${c.numista_type_id}`)),
       h("div", { class: "folds" }, c.candidates?.length > 0 && fold("match", "Not this coin?",
@@ -578,13 +663,13 @@ function coinScreen(coin, { fresh = false, done = null } = {}) {
       if (fresh) { if (await ask("Leave without saving this coin?", "Leave")) homeScreen(); return; }
       tidy();
       if (done) { Object.assign(coin, c); return done(); }
-      if (dirty) { const { data, error } = await db.from("coins").update(row(c)).eq("id", coin.id).select().single(); if (error) throw error; Object.assign(coin, data); toast("Changes saved."); }
-      homeScreen(true);
+      if (dirty) { const { data, error } = await db.from("coins").update(row(c)).eq("id", coin.id).select().single(); if (error) throw error; Object.assign(coin, data); revalue(); toast("Changes saved."); }
+      from ? from() : homeScreen(true);
     } catch (e) { toast("Your changes couldn't be saved: " + e.message); } finally { going = false; }
   }
   const store_ = (then) => (e) => busy(e.target, "Saving", async () => { tidy(); Object.assign(coin, c); await saveNew(coin); buzz(40); then(); toast(`${c.title || "Coin"} saved.`); });
   draw();
-  show("coin", leave, h("header", { class: "bar" }, h("button", { class: "text", onclick: leave }, saved ? "Collection" : "Back")), metal.el, body,
+  show("coin", leave, h("header", { class: "bar" }, h("button", { class: "text", onclick: leave }, saved && !from ? "Collection" : "Back")), metal.el, body,
     fresh && h("nav", { class: "dock" }, h("button", { class: "plain grow", onclick: store_(() => homeScreen()) }, "Save"), h("button", { class: "grow", onclick: store_(() => scanScreen()) }, "Save, next coin")),
     done && h("nav", { class: "dock" }, h("button", { class: "grow", onclick: leave }, "Use these details")));
 }

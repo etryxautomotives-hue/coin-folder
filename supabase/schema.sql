@@ -103,3 +103,54 @@ create or replace function public.pc_online() returns boolean language sql stabl
 $$;
 revoke all on function public.pc_ping(), public.pc_online() from public, anon;
 grant execute on function public.pc_ping(), public.pc_online() to authenticated;
+
+-- The valuation agent's records. Only real figures: face value at issue, and prices from the day a coin was added.
+create table if not exists public.coin_values (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  coin_id uuid not null references public.coins(id) on delete cascade,
+  day date not null,
+  kind text not null check (kind in ('issue','price')),
+  eur numeric,
+  unique (coin_id, day, kind)
+);
+create index if not exists coin_values_user on public.coin_values (user_id, kind);
+create table if not exists public.collection_values (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  day date not null,
+  total numeric not null,
+  pieces integer not null,
+  kinds integer not null,
+  primary key (user_id, day)
+);
+alter table public.coin_values enable row level security;
+alter table public.collection_values enable row level security;
+drop policy if exists "read own values" on public.coin_values;
+create policy "read own values" on public.coin_values for select to authenticated using ((select auth.uid()) = user_id);
+drop policy if exists "read own totals" on public.collection_values;
+create policy "read own totals" on public.collection_values for select to authenticated using ((select auth.uid()) = user_id);
+revoke all on public.coin_values, public.collection_values from anon, authenticated;
+grant select on public.coin_values, public.collection_values to authenticated;
+grant select, insert, update, delete on public.coin_values, public.collection_values to service_role;
+create or replace view public.coin_values_latest with (security_invoker = true) as
+  select distinct on (coin_id) coin_id, user_id, day, eur from public.coin_values where kind = 'price' order by coin_id, day desc;
+revoke all on public.coin_values_latest from anon, authenticated;
+grant select on public.coin_values_latest to service_role;
+grant select, update on public.coins to service_role;
+
+-- A private key so only the nightly schedule can start the agent for everything.
+create table if not exists public.agent_key (id integer primary key check (id = 1), token text not null);
+insert into public.agent_key values (1, gen_random_uuid()::text || gen_random_uuid()::text) on conflict (id) do nothing;
+alter table public.agent_key enable row level security;
+revoke all on public.agent_key from anon, authenticated;
+grant select on public.agent_key to service_role;
+
+-- Every night at 03:17 UTC. Change the address if you install this for your own project.
+create extension if not exists pg_cron;
+create extension if not exists pg_net;
+select cron.schedule('esergo-valuer', '17 3 * * *', $$
+  select net.http_post(
+    url := 'https://rorpcofovdvjzxugkdnj.supabase.co/functions/v1/valuer',
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-agent-key', (select token from public.agent_key where id = 1)),
+    body := '{}'::jsonb, timeout_milliseconds := 120000)
+$$);

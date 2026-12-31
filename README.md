@@ -53,6 +53,12 @@ Never put the Gemini, Numista or Supabase **secret** keys in GitHub. The publish
 - **Prices:** Numista allows 2,000 free lookups a month. A coin type seen for the first time uses about 4, another year of it about 1, a repeat 0. If they run out, save the coins anyway and press "Get missing prices" the next month.
 - **Storage:** free Supabase holds 1 GB of photos, roughly 10,000 coins.
 
+## Value over time
+- `supabase/functions/valuer` is a separate agent. It runs every night at 03:17 UTC (schedule at the end of `schema.sql`) and whenever you save a coin.
+- It stores only real figures: a coin's face value in the year it came out, converted to euros, and Numista prices from the day you added it. It refreshes at most 25 prices a night.
+- Everything between and after those points is an estimate made in the app, drawn dashed. The ten-year range starts from the coin's own growth, limited to between -2% and 5% a year, plus a margin. It is not financial advice.
+- Deploy it with JWT verification off: it checks the caller itself.
+
 ## Good to know
 - To force a certain LM Studio model, put its name in `model` in `pc/coin_scanner.json`. Keep that file private: it keeps you signed in.
 - Grades go G, VG, F, VF, XF, AU, UNC. They are estimates from photos. Tap another grade and the price follows.
@@ -63,4 +69,4 @@ Never put the Gemini, Numista or Supabase **secret** keys in GitHub. The publish
 - To change the Gemini model, add a secret `GEMINI_MODELS`, for example `gemini-3.8-flash,gemini-3.5-flash-lite`. The second is used when the first hits its limit.
 
 ## Tests
-The services are simulated. `node --test tests/app.test.mjs` and `deno test --no-check --allow-env --allow-read tests/function.test.ts`
+The services are simulated. `node --test tests/*.test.mjs` and `deno test --no-check --allow-env --allow-read tests/`

@@ -1,3 +1,6 @@
 # Only used if you deploy with the Supabase CLI.
 [functions.scan]
 verify_jwt = true
+
+[functions.valuer]
+verify_jwt = false # it checks the caller itself: your sign-in, or the private nightly key
