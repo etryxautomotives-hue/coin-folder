@@ -1,9 +1,11 @@
 // Coin scanner backend. One file, no imports, so it can be pasted into the
 // Supabase dashboard (Edge Functions > Deploy a new function > name it "scan").
 //
-// Secrets to set: NUMISTA_API_KEY, ALLOWED_EMAIL
+// Secrets to set: NUMISTA_API_KEY (prices and details)
 // Optional:       GEMINI_API_KEY (backup for when your PC is off),
 //                 GEMINI_MODELS (comma separated, best first)
+// If you install this for yourself, put your own user id in OWNER_ID, or set the ALLOWED_EMAIL secret.
+const OWNER_ID = "398766c5-f7d6-463e-bdc6-7bc32e7c76e8"; // an id, not a secret
 
 const env = (k: string) => Deno.env.get(k) ?? "";
 const MODELS = (env("GEMINI_MODELS") || "gemini-3.8-flash,gemini-3.5-flash-lite")
@@ -36,7 +38,6 @@ function secretKey(): string {
 
 async function requireOwner(req: Request) {
   const allowed = env("ALLOWED_EMAIL").trim().toLowerCase();
-  if (!allowed) throw new AppError("setup", "Add the ALLOWED_EMAIL secret in Supabase.", 500);
   const res = await fetch(`${env("SUPABASE_URL")}/auth/v1/user`, {
     headers: {
       Authorization: req.headers.get("Authorization") ?? "",
@@ -45,7 +46,8 @@ async function requireOwner(req: Request) {
   });
   if (!res.ok) throw new AppError("auth", "Your session has ended. Sign in again.", 401);
   const user = await res.json();
-  if (String(user.email ?? "").toLowerCase() !== allowed) {
+  const mine = allowed ? String(user.email ?? "").toLowerCase() === allowed : user.id === OWNER_ID;
+  if (!mine) {
     throw new AppError("auth", "This account can't use the scanner.", 403);
   }
 }
@@ -64,7 +66,7 @@ function checkImage(i: unknown): Img {
 
 async function gemini(parts: unknown[], schema: unknown): Promise<any> {
   const key = env("GEMINI_API_KEY");
-  if (!key) throw new AppError("pc_off", "Your PC scanner is off. Start it on your PC, then try again.", 503);
+  if (!key) throw new AppError("pc_off", "No coin reader is on. Start the scanner on your PC, or add a free Gemini key in Supabase.", 503);
   let limited = false, last = "";
   for (const model of MODELS) {
     let res: Response;
@@ -98,19 +100,6 @@ async function gemini(parts: unknown[], schema: unknown): Promise<any> {
 const S = { type: "STRING" }, N = { type: "NUMBER" }, B = { type: "BOOLEAN" };
 const Int = { type: "INTEGER" };
 const box = { type: "ARRAY", items: Int };
-
-async function detect(body: any) {
-  const front = checkImage(body.front), back = checkImage(body.back);
-  const list = { type: "ARRAY", items: { type: "OBJECT", properties: { box_2d: box }, required: ["box_2d"] } };
-  const out = await gemini([
-    { text: "Two photos of the same tray of coins: photo A, then photo B after every coin was flipped. " +
-      "Find every whole coin in each photo. Return one tight box per coin as box_2d [ymin, xmin, ymax, xmax], normalised to 0-1000. " +
-      "Skip anything that is not a coin and any coin cut off by the photo edge. Photo A:" },
-    image(front), { text: "Photo B:" }, image(back),
-  ], { type: "OBJECT", properties: { a: list, b: list }, required: ["a", "b"] });
-  const clean = (l: any[]) => (l ?? []).map((x) => cleanBox(x.box_2d)).filter(Boolean);
-  return { front: clean(out.a), back: clean(out.b) };
-}
 
 function cleanBox(b: unknown): number[] | null {
   if (!Array.isArray(b) || b.length !== 4) return null;
@@ -167,7 +156,7 @@ async function numista(path: string, maxAge: number): Promise<any> {
     } catch { /* the cache is only a saving */ }
   }
   const key = env("NUMISTA_API_KEY");
-  if (!key) throw new AppError("setup", "Add the NUMISTA_API_KEY secret in Supabase.", 500);
+  if (!key) throw new AppError("no_prices", "The coin was read, but prices need your Numista key in Supabase. Save it now and get its price later.", 500);
   const get = () => fetch(`https://api.numista.com/v3${path}`, {
     headers: { "Numista-API-Key": key }, signal: AbortSignal.timeout(20_000),
   });
@@ -175,7 +164,7 @@ async function numista(path: string, maxAge: number): Promise<any> {
   if (res.status === 429) { await new Promise((r) => setTimeout(r, 1200)); res = await get(); } // could just be too fast
   if (res.status === 404) return null;
   if (res.status === 429) throw new AppError("numista_limit", "Numista's free monthly lookups may be used up. Save the coin now and get its price later from the catalog.", 429);
-  if (res.status === 401 || res.status === 403) throw new AppError("setup", "Numista rejected the API key. Check NUMISTA_API_KEY.", 500);
+  if (res.status === 401 || res.status === 403) throw new AppError("no_prices", "Numista rejected your key. Check NUMISTA_API_KEY in Supabase.", 500);
   if (!res.ok) throw new AppError("numista", `Numista didn't answer (HTTP ${res.status}).`, 502);
   const body = await res.json();
   if (sk) {
@@ -295,7 +284,7 @@ async function choose(items: { i: number; coin: any; list: any[] }[]) {
   return new Map<number, number>((out ?? []).map((x: any) => [x.index, x.id]));
 }
 
-const isLimit = (e: unknown) => e instanceof AppError && e.code === "numista_limit";
+const isLimit = (e: unknown) => e instanceof AppError && ["numista_limit", "no_prices"].includes(e.code);
 
 /** byPc: leave close calls to the model on the PC instead of using Gemini. */
 async function catalogue(coins: any[], byPc = false) {
@@ -378,7 +367,6 @@ export async function handler(req: Request): Promise<Response> {
     if (req.method !== "POST") throw new AppError("input", "Use POST.", 405);
     await requireOwner(req);
     const body = await req.json().catch(() => { throw new AppError("input", "Unreadable request."); });
-    if (body.action === "detect") return reply(await detect(body));
     if (body.action === "identify") return reply(await identify(body));
     if (body.action === "lookup") return reply(await lookup(body));
     throw new AppError("input", "Unknown action.");

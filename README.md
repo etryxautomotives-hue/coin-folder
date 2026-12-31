@@ -19,7 +19,7 @@ Scan coins with your phone, get the identification, condition grade and estimate
    | Name | Value |
    |---|---|
    | `NUMISTA_API_KEY` | your Numista key |
-   | `ALLOWED_EMAIL` | the email from step 3 |
+   | `ALLOWED_EMAIL` | the email from step 3 (or put your user id in `OWNER_ID` in the function) |
    | `GEMINI_API_KEY` | optional, your Gemini key |
 
 7. **Project Settings > API Keys:** copy the project URL and the **publishable** key.

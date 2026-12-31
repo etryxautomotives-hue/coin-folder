@@ -104,8 +104,13 @@ async function notify(text) {
 }
 
 async function scan(action, body) {
-  const { data, error } = await db.functions.invoke("scan", { body: { action, ...body } });
-  if (!error) return data;
+  let data, error;
+  for (let go = 0; go < 3; go++) { // a dropped connection gets two more chances; a real answer never repeats
+    if (go) await new Promise((r) => setTimeout(r, 1500 * go));
+    ({ data, error } = await db.functions.invoke("scan", { body: { action, ...body } }));
+    if (!error) return data;
+    if (error.context?.status) break;
+  }
   let info = {};
   try { info = await error.context.json(); } catch { /* no connection */ }
   if (error.context?.status === 404) info.error = "The scan function isn't installed in Supabase yet, or isn't named \"scan\".";
@@ -269,7 +274,7 @@ function menu() {
 }
 async function fillPrice(c) {
   const { coin: found } = await scan("lookup", { coin: c, type_id: c.numista_type_id ?? undefined });
-  if (found.details?.pending) throw new Error("Numista's free lookups are still used up. They start again next month.");
+  if (found.details?.pending) throw new Error(found.warning || "Prices aren't available yet. Try again later.");
   const next = { ...c, ...found, year: c.year, year_text: c.year_text, mint_mark: c.mint_mark, grade: c.grade, grade_notes: c.grade_notes, grade_confidence: c.grade_confidence, confidence: c.confidence };
   if (c.value_source !== "manual") Object.assign(next, priceFor(next.prices, next.grade, next.details?.face_eur));
   const { data, error } = await db.from("coins").update(row(next)).eq("id", c.id).select().single();

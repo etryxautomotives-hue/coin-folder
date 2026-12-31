@@ -37,7 +37,6 @@ const eq = (a: unknown, b: unknown) => { if (JSON.stringify(a) !== JSON.stringif
 const img = { data: "abc" }, one = { action: "identify", coins: [{ front: img, back: img }] };
 
 Deno.test("only the owner gets in", async () => { eq((await post(one, "no")).s, 401); eq((await post(one, "other")).s, 403); });
-Deno.test("detect drops broken boxes", async () => { const r = await post({ action: "detect", front: img, back: img }); eq([r.b.front.length, r.b.back.length], [1, 1]); });
 Deno.test("identify, grade, match, price", async () => {
   const c = (await post(one)).b.coins[0];
   eq([c.numista_type_id, c.numista_issue_id, c.grade, c.prices.vf, c.currency, c.warning], [2, 7, "vf", .5, "Lira (Italy)", null]);
@@ -60,3 +59,5 @@ Deno.test("another year of a known coin only costs its price", async () => {
 });
 Deno.test("when lookups run out the coin is marked for later", async () => { cache.clear(); mode = "numista429"; const c = (await post({ action: "lookup", by_pc: true, coin })).b.coin; eq([c.details.pending, c.grade], [true, "vf"]); mode = ""; });
 Deno.test("without a Gemini key the app is told to start the PC", async () => { Deno.env.delete("GEMINI_API_KEY"); eq((await post(one)).b.code, "pc_off"); Deno.env.set("GEMINI_API_KEY", "g"); });
+Deno.test("without ALLOWED_EMAIL only the fixed owner id gets in", async () => { Deno.env.delete("ALLOWED_EMAIL"); eq((await post(one)).s, 403); Deno.env.set("ALLOWED_EMAIL", "me@x.be"); });
+Deno.test("without a Numista key the coin is still read", async () => { cache.clear(); Deno.env.delete("NUMISTA_API_KEY"); const c = (await post(one)).b.coins[0]; eq([c.country, c.year, c.details.pending], ["Italy", 1979, true]); Deno.env.set("NUMISTA_API_KEY", "n"); });
