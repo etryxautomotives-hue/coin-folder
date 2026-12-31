@@ -43,7 +43,7 @@ export function recogniser(db, scan) {
   }
   /** pairs: [{front, back}] canvases. Calls done(pair, coin) for each, returns {failed, error}. */
   async function read(pairs, { done, status }) {
-    const failed = []; let error = "";
+    const failed = []; let error = "", code = "";
     if (await pcOnline()) {
       const jobs = new Map(); let n = 0;
       const say = () => status(`${n} of ${pairs.length} read on your PC`, n);
@@ -67,18 +67,18 @@ export function recogniser(db, scan) {
       status(`${i} of ${pairs.length} read with Gemini`, i);
       for (let attempt = 0; ; attempt++) {
         try {
-          const out = await scan("identify", { coins: part.map((p) => ({ front: toData(p.front), back: toData(p.back) })) });
+          const out = await scan("identify", { coins: part.map((p) => ({ front: toData(p.front, .84), back: toData(p.back, .84) })) });
           out.coins.forEach((c, k) => done(part[k], c)); break;
         } catch (e) {
           if (e.code === "rate_limited" && !attempt && pairs.length > 1) { status("Gemini's free limit per minute is reached. Continuing in one minute.", i); await wait(61000); continue; }
           error = e.code === "rate_limited" ? "Gemini's free limit is used up. Start the scanner on your PC to go on without limits." : e.message;
-          failed.push(...part);
+          failed.push(...part); code = e.code;
           if (["rate_limited", "pc_off", "auth", "setup"].includes(e.code)) { failed.push(...pairs.slice(i + 5)); i = pairs.length; }
           break;
         }
       }
     }
-    return { failed, error };
+    return { failed, error, code };
   }
   return { read, pcOnline };
 }
