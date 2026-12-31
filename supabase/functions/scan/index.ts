@@ -8,6 +8,17 @@
 const OWNER_ID = "398766c5-f7d6-463e-bdc6-7bc32e7c76e8"; // an id, not a secret
 
 const env = (k: string) => Deno.env.get(k) ?? "";
+// Keys typed by hand: forgives spaces, capitals and a missing first letter in the name.
+const plain = (s: string) => s.toLowerCase().replace(/[^a-z]/g, "");
+function typedKey(k: string): string {
+  if (env(k)) return env(k).trim();
+  try {
+    for (const [name, value] of Object.entries(Deno.env.toObject())) {
+      if (plain(name).length >= 9 && plain(k).endsWith(plain(name)) && value) return value.trim();
+    }
+  } catch { /* names can't be listed here */ }
+  return "";
+}
 const MODELS = (env("GEMINI_MODELS") || "gemini-3.8-flash,gemini-3.5-flash-lite")
   .split(",").map((s) => s.trim()).filter(Boolean);
 const MAX_COINS = 6;
@@ -65,7 +76,7 @@ function checkImage(i: unknown): Img {
 }
 
 async function gemini(parts: unknown[], schema: unknown): Promise<any> {
-  const key = env("GEMINI_API_KEY");
+  const key = typedKey("GEMINI_API_KEY");
   if (!key) throw new AppError("pc_off", "No coin reader is on. Start the scanner on your PC, or add a free Gemini key in Supabase.", 503);
   let limited = false, last = "";
   for (const model of MODELS) {
@@ -155,7 +166,7 @@ async function numista(path: string, maxAge: number): Promise<any> {
       if (hit && Date.now() - Date.parse(hit.fetched_at) < maxAge) return hit.body;
     } catch { /* the cache is only a saving */ }
   }
-  const key = env("NUMISTA_API_KEY");
+  const key = typedKey("NUMISTA_API_KEY");
   if (!key) throw new AppError("no_prices", "The coin was read, but prices need your Numista key in Supabase. Save it now and get its price later.", 500);
   const get = () => fetch(`https://api.numista.com/v3${path}`, {
     headers: { "Numista-API-Key": key }, signal: AbortSignal.timeout(20_000),

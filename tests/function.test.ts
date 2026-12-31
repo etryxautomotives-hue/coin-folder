@@ -61,3 +61,8 @@ Deno.test("when lookups run out the coin is marked for later", async () => { cac
 Deno.test("without a Gemini key the app is told to start the PC", async () => { Deno.env.delete("GEMINI_API_KEY"); eq((await post(one)).b.code, "pc_off"); Deno.env.set("GEMINI_API_KEY", "g"); });
 Deno.test("without ALLOWED_EMAIL only the fixed owner id gets in", async () => { Deno.env.delete("ALLOWED_EMAIL"); eq((await post(one)).s, 403); Deno.env.set("ALLOWED_EMAIL", "me@x.be"); });
 Deno.test("without a Numista key the coin is still read", async () => { cache.clear(); Deno.env.delete("NUMISTA_API_KEY"); const c = (await post(one)).b.coins[0]; eq([c.country, c.year, c.details.pending], ["Italy", 1979, true]); Deno.env.set("NUMISTA_API_KEY", "n"); });
+Deno.test("keys saved under a slightly wrong name still work", async () => {
+  cache.clear(); Deno.env.delete("GEMINI_API_KEY"); Deno.env.delete("NUMISTA_API_KEY"); Deno.env.set("Gemini API Key", "g\n"); Deno.env.set("UMISTA_API_KEY", "n");
+  const c = (await post(one)).b.coins[0]; eq([c.year, c.prices.vf], [1979, .5]);
+  Deno.env.delete("Gemini API Key"); Deno.env.delete("UMISTA_API_KEY"); Deno.env.set("GEMINI_API_KEY", "g"); Deno.env.set("NUMISTA_API_KEY", "n");
+});
