@@ -1,6 +1,9 @@
 @echo off
-title Coin scanner
+title Esergo coin scanner
 cd /d "%~dp0"
-where py >nul 2>nul && (py -3 coin_scanner.py) || (python coin_scanner.py)
-if errorlevel 1 echo Python is missing or the scanner stopped. Get Python from python.org, then try again.
+set "NODE=node"
+where node >nul 2>nul || set "NODE=C:\Program Files\nodejs\node.exe"
+"%NODE%" coin_scanner.mjs
+echo.
+echo The scanner stopped.
 pause

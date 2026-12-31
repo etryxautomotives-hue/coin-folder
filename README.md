@@ -30,8 +30,8 @@ Scan coins with your phone, get the identification, condition grade and estimate
 3. After a minute the app is at `https://YOURNAME.github.io/REPO/`.
 
 ### 4. PC scanner (this is the unlimited part)
-1. Install Python from python.org if you don't have it.
-2. In LM Studio, open the Developer tab and start the server. Use a model that can read images, such as Gemma 4 26B.
+1. Install Node.js (version 22 or newer) from nodejs.org if you don't have it.
+2. Install LM Studio with a model that can read images, such as Gemma 4 26B. The scanner starts its server for you.
 3. Double-click `pc/Start scanner.bat`. The first time it asks for your app login. The password is not saved.
 4. Leave the window open while you scan. Your phone can be anywhere with internet.
 
