@@ -5,14 +5,14 @@ import { grey, sharp, print, alike, see } from "./vision.js";
 import { findCoinsIn } from "./detect.js";
 import { pairCoins } from "./pairing.js";
 
-export const SAME = .66, OTHER = .56; // side fingerprints: above SAME is the same side, below OTHER a different one
+export const SAME = .66, SURE = .78, OTHER = .56; // side fingerprints: above SURE is certainly the same side, below OTHER a different one
 const canvas = (w, h) => typeof OffscreenCanvas === "undefined" ? Object.assign(document.createElement("canvas"), { width: w, height: h }) : new OffscreenCanvas(w, h);
 
 export class Agent {
   constructor(emit) { this.emit = emit; this.eye = canvas(1, 1); this.lens = canvas(96, 96); this.reset("one"); }
   reset(mode, auto = true) {
-    this.mode = mode; this.auto = auto; this.side = "front"; this.best = null; this.front = null; this.past = null; this.free = true;
-    this.lost = null; this.since = null; this.track = null; this.ref = 0; this.n = 0; this.force = false; this.window = []; this.moved = false;
+    this.mode = mode; this.auto = auto; this.side = "front"; this.best = null; this.front = null; this.past = null; this.free = true; this.gone = true;
+    this.lost = null; this.since = null; this.track = null; this.ref = 0; this.n = 0; this.force = false; this.odd = null; this.off = 0;
   }
   small(src, w, h, short) {
     const k = Math.min(1, short / Math.min(w, h)), W = Math.round(w * k), H = Math.round(h * k);
@@ -45,14 +45,16 @@ export class Agent {
       if (now - this.lost > 200) {
         // The coin left quickly, but there was already a good look at it.
         if (this.auto && this.best && this.best.frames >= 2 && this.best.q > this.ref * .55) this.commit();
-        this.best = null; this.moved = true;
+        this.best = null; this.odd = null;
       }
+      if (now - this.lost > 220) this.gone = true; // it was taken away: what comes next only has to look a little different
       if (now - this.lost > 900) this.free = true;
       return this.emit({ type: "see", coin: null, phase: this.side, done: 0 });
     }
     this.lost = null;
     const full = { x: c.x / k, y: c.y / k, r: c.r / k }, { q, id } = this.inspect(src, w, h, full);
     this.ref = Math.max(this.ref * .995, q);
+    const good_ = (x) => x > this.ref * .6;
     const show = (phase, done = 0) => this.emit({ type: "see", coin: { x: full.x / w, y: full.y / h, r: full.r / w }, phase, done });
     const view = () => ({ q, id, pic: this.cut(src, w, h, full, 768) });
     if (this.force) { this.force = false; this.best = { ...view(), frames: 1, from: now }; this.commit(); return show(this.side, 1); }
@@ -61,12 +63,19 @@ export class Agent {
 
     if (this.side === "back") {
       const s = alike(id, this.front.id);
-      if (s > SAME) { if (q > this.front.q) this.front = { ...view(), frames: 1 }; this.best = null; return show("back"); } // still the front: keep improving it
-      if (s > OTHER) return show("back");
+      if (s > SURE) { this.odd = null; if (q > this.front.q) this.front = { ...view(), frames: 1 }; this.best = null; return show("back"); } // still the front: keep improving it
+      // Some backs resemble their front. If a clear view stays only half alike for a while, it is the back.
+      if (s > OTHER) { if (good_(q)) this.odd ??= now; if (this.odd == null || now - this.odd < 700) return show("back"); }
     } else if (this.past && !this.free) { // the finished coin is still lying there
-      if (Math.max(alike(id, this.past[0]), alike(id, this.past[1])) > OTHER) return show("next");
+      const s = Math.max(alike(id, this.past[0]), alike(id, this.past[1]));
+      if (s > SURE) { this.odd = null; return show("next"); }
+      if (s > OTHER && !this.gone) { if (good_(q)) this.odd ??= now; if (this.odd == null || now - this.odd < 1600) return show("next"); }
     }
-    if (this.best && alike(id, this.best.id) < OTHER) this.best = null; // something else came into view
+    if (this.best && alike(id, this.best.id) < OTHER * .9) { // one odd frame is noise, several in a row is another coin
+      if (++this.off < 4) return show(this.side, this.best.done ?? 0);
+      this.best = null;
+    }
+    this.off = 0;
     if (!this.best) this.best = { ...view(), frames: 1, from: now };
     else { this.best.frames++; if (q > this.best.q) Object.assign(this.best, view()); }
     // Good and seen for a moment is enough. A poor view gets a little longer to improve.
@@ -76,9 +85,9 @@ export class Agent {
     if (age >= need && this.best.frames >= 3) this.commit();
   }
   commit() {
-    const b = this.best; this.best = null;
+    const b = this.best; this.best = null; this.odd = null;
     if (this.side === "front") { this.front = b; this.side = "back"; this.emit({ type: "side", pic: b.pic }); return; }
-    const front = this.front; this.past = [front.id, b.id]; this.free = false; this.front = null; this.side = "front";
+    const front = this.front; this.past = [front.id, b.id]; this.free = this.gone = false; this.front = null; this.side = "front";
     this.emit({ type: "coin", front: front.pic, back: b.pic });
   }
 
