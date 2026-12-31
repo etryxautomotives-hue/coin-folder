@@ -66,3 +66,13 @@ Deno.test("keys saved under a slightly wrong name still work", async () => {
   const c = (await post(one)).b.coins[0]; eq([c.year, c.prices.vf], [1979, .5]);
   Deno.env.delete("Gemini API Key"); Deno.env.delete("UMISTA_API_KEY"); Deno.env.set("GEMINI_API_KEY", "g"); Deno.env.set("NUMISTA_API_KEY", "n");
 });
+Deno.test("a slow model hands over to the lighter one, and an unknown setting is dropped", async () => {
+  const real = globalThis.fetch; const seen: string[] = [];
+  globalThis.fetch = (async (u: any, o: any = {}) => {
+    if (!String(u).includes("generative")) return real(u, o);
+    const cfg = JSON.parse(o.body).generationConfig; seen.push((String(u).includes("3.8") ? "big" : "light") + (cfg.thinkingConfig ? "+low" : ""));
+    if (String(u).includes("3.8")) throw new DOMException("slow", "TimeoutError");
+    return cfg.thinkingConfig ? J({}, 400) : real(u, o);
+  }) as any;
+  try { const c = (await post(one)).b.coins[0]; eq([c.year, seen[0], seen[1], seen[2]], [1979, "big+low", "light+low", "light"]); } finally { globalThis.fetch = real; }
+});

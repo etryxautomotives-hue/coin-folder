@@ -75,23 +75,26 @@ function checkImage(i: unknown): Img {
   return { data };
 }
 
-async function gemini(parts: unknown[], schema: unknown): Promise<any> {
+/** patience: how long a model gets before the next, lighter one takes over. */
+async function gemini(parts: unknown[], schema: unknown, patience = 15_000, models = MODELS): Promise<any> {
   const key = typedKey("GEMINI_API_KEY");
   if (!key) throw new AppError("pc_off", "No coin reader is on. Start the scanner on your PC, or add a free Gemini key in Supabase.", 503);
   let limited = false, last = "";
-  for (const model of MODELS) {
+  for (const [i, model] of models.entries()) {
+    const call = (config: unknown) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: config }),
+      signal: AbortSignal.timeout(i < models.length - 1 ? patience : 60_000),
+    });
+    const config = { responseMimeType: "application/json", responseSchema: schema };
+    const began = Date.now();
     let res: Response;
     try {
-      res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts }],
-          generationConfig: { responseMimeType: "application/json", responseSchema: schema },
-        }),
-        signal: AbortSignal.timeout(60_000),
-      });
-    } catch (e) { last = `${model}: ${(e as Error).name}`; continue; }
+      res = await call({ ...config, thinkingConfig: { thinkingLevel: "low" } });
+      if (res.status === 400) res = await call(config); // a model without that setting
+    } catch (e) { last = `${model}: ${(e as Error).name}`; console.log("gemini", last, Date.now() - began, "ms"); continue; }
+    console.log("gemini", model, res.status, Date.now() - began, "ms");
     if (res.ok) {
       const body = await res.json();
       const text = (body.candidates?.[0]?.content?.parts ?? [])
@@ -291,7 +294,7 @@ async function choose(items: { i: number; coin: any; list: any[] }[]) {
     `Coin ${i}: ${JSON.stringify({ country: coin.country, denomination: coin.denomination, year: coin.year, metal: coin.metal, subject: coin.subject, inscriptions: coin.inscriptions })}\n` +
     list.map(({ t }) => `  id ${t.id}: ${t.title} | ${t.issuer?.name} | ${t.min_year}-${t.max_year}`).join("\n")).join("\n\n");
   const out = await gemini([{ text: "Match each coin to one catalogue entry. Use only the listed ids. Answer id 0 if none fits.\n\n" + text }],
-    { type: "ARRAY", items: { type: "OBJECT", properties: { index: Int, id: Int }, required: ["index", "id"] } });
+    { type: "ARRAY", items: { type: "OBJECT", properties: { index: Int, id: Int }, required: ["index", "id"] } }, 10_000, [...MODELS].reverse()); // the light model is quick and good enough here
   return new Map<number, number>((out ?? []).map((x: any) => [x.index, x.id]));
 }
 
@@ -355,7 +358,7 @@ async function identify(body: any) {
   body.coins.forEach((c: any, i: number) => {
     parts.push({ text: `Coin ${i}, front:` }, image(checkImage(c.front)), { text: `Coin ${i}, back:` }, image(checkImage(c.back)));
   });
-  const out = await gemini(parts, coinSchema);
+  const out = await gemini(parts, coinSchema, 15_000 + 5_000 * body.coins.length);
   const byIndex = new Map((Array.isArray(out) ? out : []).map((c: any) => [c.index, c]));
   const coins = body.coins.map((_: unknown, i: number) =>
     cleanCoin(byIndex.get(i) ?? { is_coin: false }));
