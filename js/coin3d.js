@@ -17,7 +17,7 @@ vec4 shade(vec2 s){
   else { bool back=hit==2; float e=.0045, r=length(p.xy);
     base=tex(p.xy,back);
     float gx=lum(tex(p.xy+vec2(e,0.),back))-lum(tex(p.xy-vec2(e,0.),back)), gy=lum(tex(p.xy+vec2(0.,e),back))-lum(tex(p.xy-vec2(0.,e),back));
-    n=vec3(-gx*1.5,-gy*1.5,1.); float rim=smoothstep(.955,1.,r); n.xy+=normalize(p.xy+1e-5)*rim*1.3; if(back)n.z=-n.z; n=normalize(n);
+    n=vec3(-gx*.8,-gy*.8,1.); float rim=smoothstep(.955,1.,r); n.xy+=normalize(p.xy+1e-5)*rim*1.3; if(back)n.z=-n.z; n=normalize(n);
     T=normalize(vec3(-p.y,p.x,1e-4)); base=mix(base,M,rim*.35); }
   vec3 N=R*n, V=-d, Hf=normalize(L+V); float nl=max(dot(N,L),0.);
   float th=dot(R*T,Hf), wheel=pow(max(1.-th*th,0.),22.)*max(dot(N,V),0.)*smoothstep(0.,.55,length(p.xy)); // the turning streaks real struck metal shows

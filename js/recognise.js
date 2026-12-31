@@ -39,7 +39,7 @@ export function recogniser(db, scan) {
     const base = { ...coin, choose: undefined, warning: sure ? null : "Several catalogue entries fit. Check the match." };
     if (!id) return { ...base, warning: "No sure catalogue match. Pick one or correct the details." };
     try { return { ...base, ...(await scan("lookup", { coin: raw, type_id: id })).coin }; }
-    catch (e) { return { ...base, numista_type_id: id, details: e.code === "numista_limit" ? { pending: true } : {}, warning: e.message }; }
+    catch (e) { return { ...base, numista_type_id: id, details: ["numista_limit", "no_prices"].includes(e.code) ? { pending: true } : {}, warning: e.message }; }
   }
   /** pairs: [{front, back}] canvases. Calls done(pair, coin) for each, returns {failed, error}. */
   async function read(pairs, { done, status }) {
