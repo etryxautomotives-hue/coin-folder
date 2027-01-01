@@ -9,13 +9,14 @@ import { Camera, cameraState } from "./camera.js";
 import { rarity, achievements, byCountry, timeline } from "./insights.js";
 import { valueChart } from "./chart.js";
 import { market as makeMarket } from "./market.js";
+import { grading, short } from "./grading.js";
 import { SIZE, LAND, DOTS } from "./world.js";
 
 const app = document.getElementById("app");
 const COLUMNS = ["title", "country", "denomination", "currency", "year", "year_text", "mint_mark", "metal", "weight_g", "diameter_mm",
   "mintage", "grade", "grade_confidence", "grade_notes", "confidence", "prices", "value_eur", "value_low", "value_high", "value_source",
   "numista_type_id", "numista_issue_id", "numista_url", "details", "quantity", "notes"]; // never `live` or `candidates`: that is catalogue data we may show but not keep
-let db, reader, user, me = null, coins = [], urls = {}, view = { currency: "", sort: "year", q: "" }, scrollY = 0, installer = null;
+let db, reader, user, me = null, records = new Map(), coins = [], urls = {}, view = { currency: "", sort: "year", q: "" }, scrollY = 0, installer = null;
 addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installer = e; document.querySelectorAll("[data-install]").forEach((b) => (b.hidden = false)); });
 addEventListener("appinstalled", () => { installer = null; document.querySelectorAll("[data-install]").forEach((b) => (b.hidden = true)); });
 
@@ -128,6 +129,8 @@ async function start() {
   if (!url || !key) return setupScreen();
   db = window.supabase.createClient(url, key);
   reader = recogniser(db, scan);
+  const number = new URLSearchParams(location.search).get("grade"); // a record can be checked by anyone
+  if (number) return grade.card(number, () => { history.replaceState(history.state, "", location.pathname); start(); });
   const { data } = await db.auth.getSession();
   user = data.session?.user;
   db.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") { user = null; me = null; coins = []; urls = {}; values = null; loginScreen(); } });
@@ -204,6 +207,7 @@ async function load() {
     if (data.length < 1000) break;
   }
   coins = all;
+  const { data: gs } = await db.from("grades").select("id,no,coin_id,coin_key,grade,status,problems").neq("status", "draft").order("created_at"); records = new Map((gs ?? []).map((g) => [g.coin_id, g])); // the newest one wins
   await signPhotos(coins);
 }
 let signedAt = 0;
@@ -288,7 +292,7 @@ function homeScreen(keepScroll = false) {
 }
 function menu() {
   const pc = h("p", { class: "soft small" }, "Checking");
-  reader.pcOnline().then((on) => (pc.textContent = on ? "On. Your PC reads the coins." : "Off. Coins are read by Gemini."));
+  reader.pcOnline().then((on) => (pc.textContent = on ? "On. Your PC reads the coins." : "Off. Coins are read online."));
   const word = () => store.get("sound") === "0" ? "Off" : "On", quietly = h("button", { class: "small-btn plain", onclick() { store.set("sound", word() === "On" ? "0" : "1"); quietly.textContent = word(); chime(1); } }, word());
   const boss = me?.role === "owner", trust = h("input", { type: "checkbox", onchange: (e) => busy(nameIt, "Saving", () => profile(me.name, e.target.checked)) }); trust.checked = !!me?.trader;
   const profile = async (n, t) => { const { error } = await db.rpc("set_profile", { p_name: n, p_trader: t }); if (error) { trust.checked = !!me.trader; throw new Error(error.message); } Object.assign(me, { name: n.trim(), trader: t }); who.textContent = me.name; };
@@ -299,17 +303,19 @@ function menu() {
     boss && h("div", { class: "ask" }, h("div", {}, h("h3", {}, "PC scanner"), pc)), permissions(), h("div", { class: "ask" }, h("h3", { class: "grow" }, "Sounds"), quietly), installButton(),
     coins.length > 0 && h("button", { class: "plain", onclick: exportCsv }, "Download the list as CSV"),
     h("a", { href: "privacy.html", target: "_blank" }, "Privacy and market rules"),
+    h("a", { href: "grading.html", target: "_blank" }, "How we grade"),
     h("button", { class: "plain", onclick() { d.close(); db.auth.signOut(); } }, "Sign out"), !boss && h("button", { class: "text danger", onclick: gone }, "Delete my account"));
 }
 /** Invitation links, for the owner only. The database checks that too. */
 async function inviteSheet() {
   const box = h("div", { class: "stack" }), link = (c) => `${location.origin}${location.pathname}?invite=${c}`;
-  const make = h("button", { async onclick() { if (!await ask("Is billing switched on for your Gemini key? Google only allows paid use for apps offered to people in the EU.", "Yes, it's on", "Not yet")) return; busy(make, "Making a link", async () => { const { error } = await db.rpc("make_invite"); if (error) throw new Error(error.message); await draw(); }); } }, "Make an invitation link");
+  const reads = h("p", { class: "soft small" }), make = h("button", { onclick() { busy(make, "Making a link", async () => { const { error } = await db.rpc("make_invite"); if (error) throw new Error(error.message); await draw(); }); } }, "Make an invitation link");
   async function draw() {
     const { data, error } = await db.rpc("list_invites"); if (error) return box.replaceChildren(h("p", { class: "warn" }, error.message));
     box.replaceChildren(h("p", { class: "soft" }, `${data.length} of 20 places used or invited. Each link works once.`), ...data.map((i) => h("div", { class: "ask" }, h("div", { class: "grow" }, h("h3", {}, i.name ?? i.code), h("p", { class: "soft small" }, i.name ? "Joined" : "Not used yet")), !i.name && h("button", { class: "small-btn plain", async onclick() { try { navigator.share ? await navigator.share({ title: "Test Esergo", url: link(i.code) }) : (await navigator.clipboard.writeText(link(i.code)), toast("Link copied.")); } catch { /* closed */ } } }, "Share"))));
   }
-  sheet("Invite testers", box, make); draw();
+  sheet("Invite testers", box, reads, make); draw();
+  scan("readers", {}).then((r) => (reads.textContent = r.members ? "Testers' coins are read automatically." : "Testers photograph a coin and say what it is, because no reader is connected for them yet.")).catch(() => {});
 }
 async function reportSheet() {
   const box = h("div", {}); sheet("Reported coins", box); draw();
@@ -322,13 +328,15 @@ async function reportSheet() {
 /** A coin bought in the market joins the collection. */
 async function adopt(l, eur, url) {
   const c = { id: crypto.randomUUID(), title: l.coin.name, country: l.coin.country, denomination: l.coin.denomination, year: l.coin.year, metal: l.coin.metal, numista_type_id: l.coin.numista_type_id, grade: l.grade, quantity: 1, prices: {}, details: {}, value_eur: eur, value_low: eur, value_high: eur, value_source: "market" };
-  const have = twin(c); if (have) return addTo(have);
+  const have = !l.grade_id && twin(c); if (have) { await addTo(have); return null; }
   const paths = { front_path: `${user.id}/${c.id}-front.jpg`, back_path: `${user.id}/${c.id}-back.jpg` };
   for (const s of ["front_path", "back_path"]) { const r = await fetch(url(l[s])); if (!r.ok) throw new Error("the photo couldn't be read."); const { error } = await db.storage.from("coins").upload(paths[s], new Blob([await r.arrayBuffer()], { type: "image/jpeg" }), { contentType: "image/jpeg", upsert: true }); if (error) throw error; }
   const { data, error } = await db.from("coins").insert({ id: c.id, ...row(c), ...paths }).select().single(); if (error) throw error;
-  coins.push(data); await signPhotos([data]); revalue();
+  coins.push(data); await signPhotos([data]); revalue(); return data;
 }
-const trade = makeMarket({ h, show, sheet, ask, busy, toast, disc, plural, stage, picture, ours, scan, menu, adopt, refreshMe, db: () => db, user: () => user, me: () => me, coins: () => coins, url: (p) => urls[p], home: async () => { await load(); homeScreen(true); } });
+const gradeOf = (c) => { const g = records.get(c.id); return g && g.coin_key === c.coin_key ? g : null; };
+const grade = grading({ h, show, ask, busy, toast, plural, db: () => db, url: (p) => urls[p], reload: () => load(), home: () => homeScreen(true) });
+const trade = makeMarket({ grade, gradeOf, reload: () => load(), h, show, sheet, ask, busy, toast, disc, plural, stage, picture, ours, scan, menu, adopt, refreshMe, db: () => db, user: () => user, me: () => me, coins: () => coins, url: (p) => urls[p], home: async () => { await load(); homeScreen(true); } });
 function exportCsv() {
   const url = URL.createObjectURL(new Blob([toCsv(filterCoins(coins, view))], { type: "text/csv" }));
   h("a", { href: url, download: "esergo-coins.csv" }).click();
@@ -460,7 +468,7 @@ function scanScreen() {
     strip.scrollLeft = 1e5;
     review.hidden = !round.items.length; review.textContent = `Review ${round.items.length}`;
   }
-  round.onchange = (i) => { if (i?.coin) { news = `${i.coin.title || "Coin"}${i.coin.year ? ", " + i.coin.year : ""}: ${euro(i.coin.value_eur)}`; newsAt = Date.now(); tell(news); } list(); };
+  round.onchange = (i) => { if (i?.coin) { news = i.coin.manual ? "Both sides are in" : `${i.coin.title || "Coin"}${i.coin.year ? ", " + i.coin.year : ""}: ${euro(i.coin.value_eur)}`; newsAt = Date.now(); tell(news); } list(); };
   function reset() { side = "front"; fronts = null; agent.postMessage({ type: "reset", mode, auto }); cam.zoom(mode === "one" ? 1.6 : 1); ring.style.opacity = 0; dots.replaceChildren(); tell(words("front")); draw(); }
   const place = (x, y, r, el) => { // from picture position to screen position: the view crops the picture to fill
     const v = cam.video, W = view_.clientWidth, H = view_.clientHeight, s = Math.max(W / v.videoWidth, H / v.videoHeight), d = r * v.videoWidth * s * 2.06;
@@ -578,7 +586,8 @@ function draft(c, front, back) {
 /** Coins saved before January 2027 still hold catalogue prices; everything newer holds its own estimate. */
 const origin = (c) => "obverse" in (c.details ?? {}) ? "numista" : "estimate";
 const catalogueNow = (c) => c.live ? priceFor(c.live.prices, c.grade).value_eur : null;
-const doubt = (c) => c.warning || (c.same_coin === false && "These two sides may be different coins.") || (c.confidence < .7 && "Not sure about this one. Check it.") || (!c.year && "The year couldn't be read.");
+const unnamed = (c) => c.manual && !c.denomination && !c.title;
+const doubt = (c) => c.warning || (unnamed(c) && "Say what this coin is before you save it.") || (c.same_coin === false && "These two sides may be different coins.") || (c.confidence < .7 && "Not sure about this one. Check it.") || (!c.year && "The year couldn't be read.");
 /** Adds a scanned coin that is already in the collection to its count. */
 async function addTo(old, n = 1) {
   const { data, error } = await db.from("coins").update({ quantity: Math.min(9999, old.quantity + n) }).eq("id", old.id).select().single();
@@ -622,13 +631,21 @@ async function retryFailed(list, failed) {
   identifyMany(failed);
 }
 
+/** Fills in what follows from what you typed: a name, the currency, and what a euro coin is worth at least. */
+function complete(c) {
+  if (!c.manual) return;
+  const d = (c.denomination || "").trim(), euro_ = /euro/i.test(d), unit = d.replace(/^[\d.,/\s]+/, ""); c.title ||= d;
+  if (!c.currency && d) c.currency = euro_ ? "Euro" : unit ? `${unit}${c.country ? ` (${c.country})` : ""}` : "";
+  if (euro_) { const n = Number(d.replace(",", ".").match(/^\d+(\.\d+)?/)?.[0] ?? 0) * (/cent/i.test(d) ? .01 : 1); if (n) { c.details = { ...c.details, face_eur: n }; if (c.value_eur == null) Object.assign(c, { value_eur: n, value_low: n, value_high: n, value_source: "face" }); } }
+}
 const row = (c) => Object.fromEntries(COLUMNS.map((k) => [k, c[k] === "" || c[k] === undefined ? (k === "title" ? "" : k === "quantity" ? 1 : null) : c[k]]));
 async function saveNew(c) {
+  complete(c); if (unnamed(c)) throw new Error("Say what each coin is first: country, denomination and year.");
   const have = twin(c); if (have) return addTo(have, c.quantity || 1);
   c.id ??= crypto.randomUUID();
   const paths = { front_path: `${user.id}/${c.id}-front.jpg`, back_path: `${user.id}/${c.id}-back.jpg` };
   for (const side of ["front", "back"]) {
-    const { error } = await db.storage.from("coins").upload(paths[side + "_path"], await toBlob(shrink(c[side], 512), .8), { contentType: "image/jpeg", upsert: true });
+    const { error } = await db.storage.from("coins").upload(paths[side + "_path"], await toBlob(shrink(c[side], 900), .82), { contentType: "image/jpeg", upsert: true });
     if (error) throw new Error("The photo couldn't be saved: " + error.message);
   }
   const { data, error } = await db.from("coins").upsert({ id: c.id, ...row(c), ...paths }).select().single();
@@ -647,7 +664,7 @@ function coinScreen(coin, { fresh = false, done = null, from = null } = {}) {
   if (saved) { metal.el.classList.add("wait"); Promise.all([picture(urls[coin.front_path]), picture(urls[coin.back_path])]).then(([f, b]) => metal.set(f, b)).catch(() => toast("The photos couldn't be loaded.")).finally(() => metal.el.classList.remove("wait")); }
   const field = (k, label, props = {}) => h("label", { class: "field" }, label, h("input", { value: c[k] ?? "", oninput(e) { dirty = true; c[k] = props.type === "number" ? (e.target.value === "" ? null : Number(e.target.value)) : e.target.value; }, ...props }));
   const body = h("div", { class: "stack" }), rank = rarity(coin);
-  const tidy = () => { c.quantity = Math.min(9999, Math.max(1, Math.round(Number(c.quantity) || 1))); c.year = c.year == null ? null : Math.trunc(c.year); };
+  const tidy = () => { complete(c); c.quantity = Math.min(9999, Math.max(1, Math.round(Number(c.quantity) || 1))); c.year = c.year == null ? null : Math.trunc(c.year); };
 
   async function relook(type_id) {
     const sent = { country: c.country, denomination: c.denomination, year: c.year, mint_mark: c.mint_mark, metal: c.metal, subject: c.subject, currency: c.currency };
@@ -655,7 +672,7 @@ function coinScreen(coin, { fresh = false, done = null, from = null } = {}) {
     const keep = { grade: c.grade, grade_notes: c.grade_notes, grade_confidence: c.grade_confidence, confidence: c.confidence, year: c.year, year_text: c.year_text, mint_mark: c.mint_mark, same_coin: c.same_coin, is_coin: true, candidates: found.candidates?.length ? found.candidates : c.candidates };
     const { title, prices, details, currency, country, denomination, metal, subject, ...extra } = found; // a look-up adds the catalogue number, and never overwrites your details
     c = { ...c, ...extra, ...keep, warning: found.warning ?? null, confidence: type_id ? 1 : c.confidence };
-    dirty = true; draw();
+    complete(c); dirty = true; draw();
     toast(found.warning || found.note || (found.live ? "Found in the catalogue." : "No sure match in the catalogue."));
   }
   const past = h("section", { class: "stack" });
@@ -673,14 +690,14 @@ function coinScreen(coin, { fresh = false, done = null, from = null } = {}) {
     const l = c.live, lf = l && [["Name", l.title], ["Metal", l.metal], ["Weight", l.weight_g && `${l.weight_g} g`], ["Diameter", l.diameter_mm && `${l.diameter_mm} mm`], ["Minted", l.mintage && Number(l.mintage).toLocaleString("en-IE")], ["Ruler", l.ruler], ["Front", l.obverse], ["Back", l.reverse], ["Edge", l.edge], ["Issue", l.comment], ...GRADES.filter((g) => l.prices[g] > 0).map((g) => [GRADE_NAMES[g], euro(l.prices[g])])].filter(([, v]) => v);
     const manual = h("input", { type: "number", min: 0, step: "0.01", inputmode: "decimal", value: c.value_source === "manual" ? c.value_eur : "", placeholder: "Use the estimate",
       onchange(e) { const v = e.target.value; dirty = true; if (v === "") { c.value_source = null; Object.assign(c, priceFor(c.prices, c.grade, c.details?.face_eur, origin(c))); } else Object.assign(c, { value_eur: Number(v), value_low: Number(v), value_high: Number(v), value_source: "manual" }); draw(); } });
-    const look = h("button", { class: "plain", onclick: () => busy(look, "Looking up", () => relook()) }, "Look up again");
+    const look = h("button", { class: "plain", onclick: () => busy(look, "Looking up", () => relook()) }, c.manual ? "Find it in the catalogue" : "Look up again");
     const worth = () => c.quantity > 1 && c.value_eur != null ? `${c.quantity} together: ${euro(c.value_eur * c.quantity)}` : c.quantity > 1 ? `${c.quantity} pieces` : "", many = h("p", { class: "v" }, worth());
     const plain = saved ? [urls[coin.front_path], urls[coin.back_path]] : [coin.front, coin.back].map((x) => shrink(x, 700));
-    body.replaceChildren(...[h("div", { class: "title" }, rank && h("p", { class: "find" }, `${rank.name}. ${rank.why}`), h("h1", {}, c.title || "Unknown coin"), h("p", { class: "year" }, c.year ?? "No year")),
+    body.replaceChildren(...[h("div", { class: "title" }, rank && h("p", { class: "find" }, `${rank.name}. ${rank.why}`), h("h1", {}, c.title || (c.manual ? "Which coin is this?" : "Unknown coin")), h("p", { class: "year" }, c.year ?? "No year")),
       h("div", { class: "tight" }, h("p", { class: "worth" }, euro(c.value_eur)), range(c) && h("p", { class: "soft" }, range(c)),
         catalogueNow(c) != null && h("p", {}, "Numista catalogue today: ", h("b", { class: "v" }, euro(catalogueNow(c)))), c.value_eur == null && h("p", { class: "soft" }, "No value yet. It comes with the first sales in the market, or type your own below."), c.note && h("p", { class: "soft small" }, c.note),
         !saved && doubt(c) && h("p", { class: "warn" }, doubt(c)), !saved && twin(c) && h("p", { class: "soft" }, `You already have ${twin(c).quantity}. Saving adds to that count.`), counter(c, () => { dirty = true; many.textContent = worth(); }), many),
-      h("section", { class: "stack" }, h("h2", {}, "Condition"),
+      h("section", { class: "stack" }, h("h2", {}, "Condition"), saved && (gradeOf(coin) ? h("button", { onclick: async () => { const g = gradeOf(coin); grade.card(g.no, () => coinScreen(coin, { from })); } }, `Esergo Grade ${short(gradeOf(coin))}`) : h("button", { class: "plain", onclick: () => grade.form(coin, () => coinScreen(coin, { from })) }, "Get an Esergo Grade")),
         h("div", { class: "grades" }, GRADES.map((g) => h("button", { type: "button", "aria-pressed": String(c.grade === g), "aria-label": GRADE_NAMES[g], onclick() { if (c.grade !== g) { dirty = true; c.grade = g; c.grade_notes = ""; c.grade_confidence = null; buzz(10); } reprice(); draw(); } },
           g.toUpperCase(), h("small", {}, c.prices?.[g] ? (c.prices[g] >= 100 ? "€" + Math.round(c.prices[g]) : "€" + Number(c.prices[g]).toFixed(2)) : "")))),
         c.grade && h("p", {}, `${GRADE_NAMES[c.grade]}: ${GRADE_HELP[c.grade].toLowerCase()}.`), c.grade_notes && h("p", { class: "soft" }, c.grade_notes),
@@ -695,7 +712,7 @@ function coinScreen(coin, { fresh = false, done = null, from = null } = {}) {
       h("div", { class: "folds" }, c.candidates?.length > 0 && fold("match", "Not this coin?",
         h("div", { class: "cands" }, c.candidates.map((t) => { const b = h("button", { type: "button", "aria-pressed": String(t.id === c.numista_type_id), onclick() { b.disabled = true; relook(t.id).catch((e) => toast(e.message)).finally(() => (b.disabled = false)); } },
           t.front && h("img", { src: t.front, alt: "", loading: "lazy" }), t.back && h("img", { src: t.back, alt: "", loading: "lazy" }), h("span", {}, `${t.title}, ${t.issuer}, ${t.min_year ?? "?"} to ${t.max_year ?? "?"}`)); return b; }))),
-      fold("fix", "Correct the details", h("div", { class: "stack" }, field("title", "Name"), h("div", { class: "two" }, field("country", "Country"), field("denomination", "Denomination")),
+      fold("fix", c.manual ? "Say what it is" : "Correct the details", h("div", { class: "stack" }, field("title", "Name"), h("div", { class: "two" }, field("country", "Country"), field("denomination", "Denomination")),
         h("div", { class: "two" }, field("year", "Year", { type: "number", step: 1 }), field("mint_mark", "Mint mark")), h("div", { class: "two" }, field("currency", "Currency"), field("metal", "Metal")), look)),
       fold("own", "Notes and your own value", h("div", { class: "stack" }, h("label", { class: "field" }, "Your value for one coin (€)", manual), field("notes", "Notes")))),
       saved && h("button", { class: "text danger", onclick: remove }, "Delete this coin")].filter(Boolean));

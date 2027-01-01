@@ -128,6 +128,14 @@ select, textarea { width: 100%; min-height: 52px; padding: .7rem .9rem; border: 
 .mid { text-align: center; color: var(--gold); } .up { color: var(--verd); } .down { color: var(--alert); } .wrap { flex-wrap: wrap; }
 .talk { display: grid; gap: .6rem; } .talk p { justify-self: start; max-width: 85%; padding: .7rem 1rem; border-radius: 16px 16px 16px 4px; background: var(--fold); overflow-wrap: anywhere; white-space: pre-wrap; } .talk .mine { justify-self: end; background: #6b2a3c; border-radius: 16px 16px 4px 16px; } .talk span { display: block; color: var(--light); }
 
+/* grading */
+.picks { display: grid; gap: .5rem; } .picks button { display: grid; justify-items: start; justify-content: start; text-align: left; gap: .1rem; background: var(--fold); color: var(--light); font-weight: 400; padding: .7rem 1rem; } .picks b { font-weight: 650; } .picks button[aria-pressed=true] { background: var(--gold); color: var(--goldink); }
+.big { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 16px; display: block; background: var(--fold); }
+.record { display: grid; justify-items: center; gap: .5rem; text-align: center; padding: 1.4rem 1.2rem 0; border-radius: 22px; overflow: hidden; background: #f4ead9; color: #2b1607; } .record .duo { width: 100%; } .record .big { border-radius: 50%; } .record .warn { color: #8a2b12; font-weight: 600; }
+.maker { font-family: var(--title); font-size: 1.15rem; } .mark-big { font-family: var(--title); font-size: 6rem; line-height: .95; margin-top: .6rem; } .mark-big small { display: block; font-size: 1.5rem; line-height: 1.2; }
+.base { width: 100%; display: flex; justify-content: space-between; gap: 1rem; border-top: 2px solid #2b1607; margin-top: .6rem; padding-top: .6rem; font-weight: 600; text-align: left; } .state { width: calc(100% + 2.4rem); margin: .5rem -1.2rem 0; padding: .8rem; font-weight: 650; background: #d9c7ad; } .confirmed .state { background: #1f5c48; color: #fff; } .split .state { background: #8a2b12; color: #fff; }
+.dock.two-up button { flex: 1; }
+
 /* discover */
 .dock .plain { flex: 0 1 9rem; }
 .scene.pairing .dock .plain, .scene.results .dock .plain, .scene.coin .dock .plain { flex: 1; }
