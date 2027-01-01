@@ -134,6 +134,7 @@ async function start() {
   const { data } = await db.auth.getSession();
   user = data.session?.user;
   db.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") { user = null; me = null; coins = []; urls = {}; values = null; loginScreen(); } });
+  if (new URLSearchParams(location.search).has("reset")) return resetScreen();
   if (!user) return new URLSearchParams(location.search).has("invite") ? joinScreen() : loginScreen();
   await enter();
 }
@@ -176,7 +177,35 @@ function loginScreen() {
         if (error) throw new Error(error.message === "Invalid login credentials" ? "Wrong email or password." : error.message);
         user = data.user; await enter();
       });
-    } }, h("label", { class: "field" }, "Email", email), h("div", { class: "tight" }, h("label", { class: "field" }, "Password", pass), eye), go), h("button", { class: "plain", onclick: joinScreen }, "I have an invitation"), installButton());
+    } }, h("label", { class: "field" }, "Email", email), h("div", { class: "tight" }, h("label", { class: "field" }, "Password", pass), eye), go), h("button", { class: "text", onclick: resetScreen }, "Forgot your password?"), h("button", { class: "plain", onclick: joinScreen }, "I have an invitation"), installButton());
+}
+/** Calls the "members" function and turns its answers into readable errors. */
+async function members(action, body = {}) {
+  const { data, error } = await db.functions.invoke("members", { body: { action, ...body } }); if (!error) return data;
+  let info = {}; try { info = await error.context.json(); } catch { /* offline */ } throw new Error(info.error || "No connection. Try again.");
+}
+/** Shows a recovery code once. Resolves when it has been put away. */
+function keepCode(code) {
+  return new Promise((done) => {
+    if (!code) return done();
+    const copy_ = h("button", { class: "plain", async onclick() { try { await navigator.clipboard.writeText(code); toast("Code copied. Paste it somewhere safe."); } catch { toast("Write the code down."); } } }, "Copy the code");
+    const d = sheet("Your recovery code", h("p", {}, "Forgot your password one day? This code lets you choose a new one. It is shown only now, so save it in your password manager or write it down."), h("p", { class: "code" }, code), copy_, h("button", { onclick: () => d.close() }, "I've saved it"));
+    d.addEventListener("close", done);
+  });
+}
+function resetScreen() {
+  const given = new URLSearchParams(location.search).get("reset") ?? ""; if (given) history.replaceState(history.state, "", location.pathname); // a used link must not stay in the address
+  const code = h("input", { required: true, autocapitalize: "characters", autocomplete: "off", value: given }), pass = h("input", { type: "password", required: true, minlength: 10, maxlength: 72, autocomplete: "new-password" }), go = h("button", {}, "Save the new password");
+  show("gate", loginScreen, h("h1", {}, "Choose a new password"), h("p", { class: "lead" }, "Use your recovery code, or the link Esergo sent you."),
+    h("form", { class: "stack", onsubmit(e) {
+      e.preventDefault();
+      busy(go, "Saving", async () => {
+        const r = await members("reset", { code: code.value, password: pass.value }); await keepCode(r.recovery);
+        const s = r.email ? await db.auth.signInWithPassword({ email: r.email, password: pass.value }) : { error: true }; if (s.error) { loginScreen(); return toast("Your password is changed. Sign in with it."); }
+        user = s.data.user; await enter(); toast("Your password is changed. Other phones are signed out.");
+      });
+    } }, h("label", { class: "field" }, "Recovery code", code), h("label", { class: "field" }, "New password, at least 10 characters", pass), go),
+    h("p", { class: "soft small" }, "Lost the code too? Ask the person who invited you for a new link."), h("button", { class: "text", onclick: loginScreen }, "Back to sign in"));
 }
 function joinScreen() {
   const code = h("input", { required: true, autocapitalize: "characters", autocomplete: "off", value: new URLSearchParams(location.search).get("invite") ?? "" }), name = h("input", { required: true, minlength: 3, maxlength: 30, autocomplete: "nickname" });
@@ -186,15 +215,14 @@ function joinScreen() {
     h("form", { class: "stack", onsubmit(e) {
       e.preventDefault();
       busy(go, "Joining", async () => {
-        const { data, error } = await db.functions.invoke("members", { body: { action: "join", code: code.value, name: name.value, email: email.value, password: pass.value, adult: adult.checked, agree: agree.checked } });
-        if (error) { let info = {}; try { info = await error.context.json(); } catch { /* offline */ } throw new Error(info.error || "Joining didn't work. Check your connection."); }
-        if (!data?.ok) throw new Error("Joining didn't work. Try again.");
+        const made = await members("join", { code: code.value, name: name.value, email: email.value, password: pass.value, adult: adult.checked, agree: agree.checked });
+        await keepCode(made.recovery);
         history.replaceState(history.state, "", location.pathname);
         const s = await db.auth.signInWithPassword({ email: email.value.trim(), password: pass.value }); if (s.error) { loginScreen(); throw new Error("Your account is ready. Sign in now."); }
         user = s.data.user; await enter();
       });
     } }, h("label", { class: "field" }, "Invitation code", code), h("label", { class: "field" }, "Your name in the market", name), h("label", { class: "field" }, "Email", email), h("label", { class: "field" }, "Password, at least 10 characters", pass),
-      h("p", { class: "soft small" }, "Keep your password somewhere safe. During the test it can't be reset by email."),
+      h("p", { class: "soft small" }, "After this you get a recovery code, in case you ever forget your password."),
       h("label", { class: "check" }, adult, h("span", {}, "I am 18 or older.")), h("label", { class: "check" }, agree, h("span", {}, "I have read the ", h("a", { href: "privacy.html", target: "_blank" }, "privacy page and market rules"), ", and agree to the rules.")), go), h("button", { class: "text", onclick: loginScreen }, "I already have an account"));
 }
 
@@ -207,8 +235,11 @@ async function load() {
     if (data.length < 1000) break;
   }
   coins = all;
-  const { data: gs } = await db.from("grades").select("id,no,coin_id,coin_key,grade,status,problems").neq("status", "draft").order("created_at"); records = new Map((gs ?? []).map((g) => [g.coin_id, g])); // the newest one wins
+  await loadRecords();
   await signPhotos(coins);
+}
+async function loadRecords() {
+  const { data: gs } = await db.from("grades").select("id,no,coin_id,coin_key,grade,status,problems").neq("status", "draft").order("created_at"); if (gs) records = new Map(gs.map((g) => [g.coin_id, g])); // the newest one wins
 }
 let signedAt = 0;
 async function signPhotos(list) {
@@ -297,22 +328,24 @@ function menu() {
   const boss = me?.role === "owner", trust = h("input", { type: "checkbox", onchange: (e) => busy(nameIt, "Saving", () => profile(me.name, e.target.checked)) }); trust.checked = !!me?.trader;
   const profile = async (n, t) => { const { error } = await db.rpc("set_profile", { p_name: n, p_trader: t }); if (error) { trust.checked = !!me.trader; throw new Error(error.message); } Object.assign(me, { name: n.trim(), trader: t }); who.textContent = me.name; };
   const who = h("p", { class: "soft small" }, me?.name), nameIt = h("button", { class: "small-btn plain", onclick() { const n = h("input", { required: true, minlength: 3, maxlength: 30, value: me.name }), go = h("button", {}, "Save"), s = sheet("Your name in the market", h("form", { class: "stack", onsubmit(e) { e.preventDefault(); busy(go, "Saving", async () => { await profile(n.value, me.trader); s.close(); }); } }, n, go)); } }, "Change");
-  const gone = async () => { if (!await ask("Delete your account, your coins and all photos? This can't be undone.", "Delete everything", "Keep it")) return; const { error } = await db.functions.invoke("members", { body: { action: "delete" } }); if (error) { let i = {}; try { i = await error.context.json(); } catch { /* offline */ } return toast(i.error || "Your account couldn't be deleted. Try again."); } d.close(); await db.auth.signOut({ scope: "local" }); loginScreen(); toast("Your account is deleted."); };
+  const gone = async () => { if (!await ask("Delete your account, your coins and all photos? This can't be undone.", "Delete everything", "Keep it")) return; try { await members("delete"); } catch (e) { return toast(e.message); } d.close(); await db.auth.signOut({ scope: "local" }); loginScreen(); toast("Your account is deleted."); };
   const d = sheet("Menu", h("div", { class: "ask" }, h("div", { class: "grow" }, h("h3", {}, "Your name in the market"), who), nameIt), h("label", { class: "check" }, trust, h("span", {}, "I sell coins as a business")),
     boss ? h("div", { class: "two" }, h("button", { class: "plain", onclick: inviteSheet }, "Invite testers"), h("button", { class: "plain", onclick: reportSheet }, "Reports")) : h("p", { class: "soft" }, `${me?.scans ?? 0} of ${me?.scan_limit ?? 0} scans used this month.`),
     boss && h("div", { class: "ask" }, h("div", {}, h("h3", {}, "PC scanner"), pc)), permissions(), h("div", { class: "ask" }, h("h3", { class: "grow" }, "Sounds"), quietly), installButton(),
     coins.length > 0 && h("button", { class: "plain", onclick: exportCsv }, "Download the list as CSV"),
     h("a", { href: "privacy.html", target: "_blank" }, "Privacy and market rules"),
     h("a", { href: "grading.html", target: "_blank" }, "How we grade"),
+    h("button", { class: "plain", onclick: (e) => busy(e.target, "Making a code", async () => { const r = await members("recovery"); await keepCode(r.code); }) }, "New recovery code"),
     h("button", { class: "plain", onclick() { d.close(); db.auth.signOut(); } }, "Sign out"), !boss && h("button", { class: "text danger", onclick: gone }, "Delete my account"));
 }
 /** Invitation links, for the owner only. The database checks that too. */
 async function inviteSheet() {
   const box = h("div", { class: "stack" }), link = (c) => `${location.origin}${location.pathname}?invite=${c}`;
   const reads = h("p", { class: "soft small" }), make = h("button", { onclick() { busy(make, "Making a link", async () => { const { error } = await db.rpc("make_invite"); if (error) throw new Error(error.message); await draw(); }); } }, "Make an invitation link");
+  const send = async (url, title) => { try { navigator.share ? await navigator.share({ title, url }) : (await navigator.clipboard.writeText(url), toast("Link copied.")); } catch { /* closed */ } };
   async function draw() {
     const { data, error } = await db.rpc("list_invites"); if (error) return box.replaceChildren(h("p", { class: "warn" }, error.message));
-    box.replaceChildren(h("p", { class: "soft" }, `${data.length} of 20 places used or invited. Each link works once.`), ...data.map((i) => h("div", { class: "ask" }, h("div", { class: "grow" }, h("h3", {}, i.name ?? i.code), h("p", { class: "soft small" }, i.name ? "Joined" : "Not used yet")), !i.name && h("button", { class: "small-btn plain", async onclick() { try { navigator.share ? await navigator.share({ title: "Test Esergo", url: link(i.code) }) : (await navigator.clipboard.writeText(link(i.code)), toast("Link copied.")); } catch { /* closed */ } } }, "Share"))));
+    box.replaceChildren(h("p", { class: "soft" }, `${data.length} of 20 places used or invited. Each link works once.`), ...data.map((i) => h("div", { class: "ask" }, h("div", { class: "grow" }, h("h3", {}, i.name ?? i.code), h("p", { class: "soft small" }, i.name ? "Joined" : "Not used yet")), i.name ? h("button", { class: "small-btn plain", onclick: (e) => busy(e.target, "Making", async () => { const r = await members("link", { name: i.name }); await send(`${location.origin}${location.pathname}?reset=${r.code}`, `New Esergo password for ${i.name}`); toast(`This link works once, for one day. Send it only to ${i.name}.`); }) }, "Reset password") : h("button", { class: "small-btn plain", onclick: () => send(link(i.code), "Test Esergo") }, "Share"))));
   }
   sheet("Invite testers", box, reads, make); draw();
   scan("readers", {}).then((r) => (reads.textContent = r.members ? "Testers' coins are read automatically." : "Testers photograph a coin and say what it is, because no reader is connected for them yet.")).catch(() => {});
@@ -737,6 +770,7 @@ function coinScreen(coin, { fresh = false, done = null, from = null } = {}) {
   }
   const store_ = (then) => (e) => busy(e.target, "Saving", async () => { tidy(); Object.assign(coin, c); await saveNew(coin); buzz(40); then(); toast(`${c.title || "Coin"} saved.`); });
   draw();
+  if (saved) { const was = JSON.stringify(gradeOf(coin)); loadRecords().then(() => { const g = gradeOf(coin); if (JSON.stringify(g) === was || !body.isConnected) return; if (g && !dirty) { coin.grade = c.grade = g.grade; } draw(); }).catch(() => {}); } // others may have graded it meanwhile
   show("coin", leave, h("header", { class: "bar" }, h("button", { class: "text", onclick: leave }, saved && !from ? "Collection" : "Back")), metal.el, body,
     fresh && h("nav", { class: "dock" }, h("button", { class: "plain grow", onclick: store_(() => homeScreen()) }, "Save"), h("button", { class: "grow", onclick: store_(() => scanScreen()) }, "Save, next coin")),
     done && h("nav", { class: "dock" }, h("button", { class: "grow", onclick: leave }, "Use these details")));

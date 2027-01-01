@@ -128,6 +128,7 @@ select, textarea { width: 100%; min-height: 52px; padding: .7rem .9rem; border: 
 .mid { text-align: center; color: var(--gold); } .up { color: var(--verd); } .down { color: var(--alert); } .wrap { flex-wrap: wrap; }
 .talk { display: grid; gap: .6rem; } .talk p { justify-self: start; max-width: 85%; padding: .7rem 1rem; border-radius: 16px 16px 16px 4px; background: var(--fold); overflow-wrap: anywhere; white-space: pre-wrap; } .talk .mine { justify-self: end; background: #6b2a3c; border-radius: 16px 16px 4px 16px; } .talk span { display: block; color: var(--light); }
 
+.code { font: 650 clamp(.9rem, 4.3vw, 1.35rem)/1.5 Archivo, sans-serif; letter-spacing: .02em; text-align: center; font-variant-numeric: tabular-nums; background: var(--fold); border-radius: 14px; padding: .9rem; overflow-wrap: anywhere; user-select: all; }
 /* grading */
 .picks { display: grid; gap: .5rem; } .picks button { display: grid; justify-items: start; justify-content: start; text-align: left; gap: .1rem; background: var(--fold); color: var(--light); font-weight: 400; padding: .7rem 1rem; } .picks b { font-weight: 650; } .picks button[aria-pressed=true] { background: var(--gold); color: var(--goldink); }
 .big { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 16px; display: block; background: var(--fold); }
