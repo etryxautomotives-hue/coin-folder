@@ -4,8 +4,10 @@
 // Secrets to set: NUMISTA_API_KEY (prices and details)
 // Optional:       GEMINI_API_KEY (backup for when your PC is off),
 //                 GEMINI_MODELS (comma separated, tried in this order)
-// If you install this for yourself, put your own user id in OWNER_ID, or set the ALLOWED_EMAIL secret.
-const OWNER_ID = "398766c5-f7d6-463e-bdc6-7bc32e7c76e8"; // an id, not a secret
+//
+// Only members (see market.sql) can use it, each with a monthly limit.
+// What Numista answers is shown once, under "live", and never stored: its licence doesn't allow that for a
+// public app. Only its catalogue numbers are kept. Everything else the app saves comes from the photo itself.
 
 const env = (k: string) => Deno.env.get(k) ?? "";
 // Keys typed by hand: forgives spaces, capitals and a missing first letter in the name.
@@ -23,7 +25,6 @@ const MODELS = (env("GEMINI_MODELS") || "gemini-3.5-flash-lite,gemini-3.8-flash"
   .split(",").map((s) => s.trim()).filter(Boolean);
 const MAX_COINS = 6;
 const MAX_IMAGE = 3_000_000; // base64 characters
-const DAY = 86_400_000;
 const GRADES = ["g", "vg", "f", "vf", "xf", "au", "unc"];
 
 class AppError extends Error {
@@ -47,20 +48,28 @@ function secretKey(): string {
   return env("SUPABASE_SERVICE_ROLE_KEY");
 }
 
-async function requireOwner(req: Request) {
-  const allowed = env("ALLOWED_EMAIL").trim().toLowerCase();
+async function call(fn: string, args: unknown): Promise<any> {
+  const k = secretKey();
+  const r = await fetch(`${env("SUPABASE_URL")}/rest/v1/rpc/${fn}`, {
+    method: "POST", headers: { apikey: k, ...(k.startsWith("sb_") ? {} : { Authorization: `Bearer ${k}` }), "Content-Type": "application/json" }, body: JSON.stringify(args),
+  });
+  if (!r.ok) throw new Error(`${fn}: ${r.status} ${(await r.text()).slice(0, 200)}`);
+  return await r.json();
+}
+async function whoIs(req: Request): Promise<string> {
   const res = await fetch(`${env("SUPABASE_URL")}/auth/v1/user`, {
-    headers: {
-      Authorization: req.headers.get("Authorization") ?? "",
-      apikey: req.headers.get("apikey") || env("SUPABASE_ANON_KEY"),
-    },
+    headers: { Authorization: req.headers.get("Authorization") ?? "", apikey: req.headers.get("apikey") || env("SUPABASE_ANON_KEY") },
   });
   if (!res.ok) throw new AppError("auth", "Your session has ended. Sign in again.", 401);
-  const user = await res.json();
-  const mine = allowed ? String(user.email ?? "").toLowerCase() === allowed : user.id === OWNER_ID;
-  if (!mine) {
-    throw new AppError("auth", "This account can't use the scanner.", 403);
+  return (await res.json()).id;
+}
+/** Takes n from this month's allowance, and gives it back when the work fails. */
+async function within<T>(user: string, kind: "scans" | "lookups", n: number, work: () => Promise<T>): Promise<T> {
+  if (!await call("use_quota", { p_user: user, p_kind: kind, p_n: n })) {
+    throw new AppError("limit", kind === "scans" ? "You've used your scans for this month. They start again on the 1st." : "You've used your catalogue searches for this month. They start again on the 1st.", 429);
   }
+  try { return await work(); }
+  catch (e) { await call("use_quota", { p_user: user, p_kind: kind, p_n: -n }).catch(() => {}); throw e; }
 }
 
 // ---------- Gemini ----------
@@ -131,9 +140,11 @@ const coinSchema = {
       country: S, denomination: S, currency: S, year: Int, year_text: S,
       mint_mark: S, metal: S, subject: S, inscriptions: S, search_terms: S,
       confidence: N, grade: { type: "STRING", enum: GRADES }, grade_confidence: N, grade_notes: S,
+      name: S, price_f: N, price_vf: N, price_unc: N, precious: { type: "STRING", enum: ["none", "silver", "gold"] }, fine_g: N,
     },
     required: ["index", "is_coin", "same_coin", "country", "denomination", "currency", "year", "year_text",
-      "mint_mark", "metal", "subject", "search_terms", "confidence", "grade", "grade_confidence", "grade_notes"],
+      "mint_mark", "metal", "subject", "search_terms", "confidence", "grade", "grade_confidence", "grade_notes",
+      "name", "price_f", "price_vf", "price_unc", "precious", "fine_g"],
   },
 };
 
@@ -154,43 +165,26 @@ Return one entry per coin, with the same index.
   vf: light to moderate wear on the high points. xf: slight wear on the highest points only, sharp detail.
   au: only traces of friction, most lustre left. unc: no wear at all, only contact marks.
   Do not mistake glare or blur for wear, or a freshly cleaned shine for lustre. If the photo can't settle it, give the lower grade.
-- grade_confidence: 0 to 1. grade_notes: one short sentence naming the wear or damage you can see and where, including cleaning, holes, dents or corrosion.`;
+- grade_confidence: 0 to 1. grade_notes: one short sentence naming the wear or damage you can see and where, including cleaning, holes, dents or corrosion.
+- name: a short display name, the denomination plus the subject only if it is a commemorative, for example "100 Lire" or "2 Euro, Dante Alighieri".
+- price_f, price_vf, price_unc: what collectors typically pay for this coin and year in euros, in fine, very fine and uncirculated condition. Common coins are worth cents. Use 0 for all three if you don't know; never guess high.
+- precious: "silver" or "gold" only if this coin and year was really struck in it, otherwise "none". fine_g: grams of pure silver or gold in one coin, 0 if none or unknown.`;
 
 // ---------- Numista ----------
-async function numista(path: string, maxAge: number): Promise<any> {
-  const base = `${env("SUPABASE_URL")}/rest/v1/numista_cache`;
-  const sk = secretKey();
-  const auth: Record<string, string> = sk
-    ? { apikey: sk, ...(sk.startsWith("sb_") ? {} : { Authorization: `Bearer ${sk}` }) } : {};
-  if (sk) {
-    try {
-      const r = await fetch(`${base}?path=eq.${encodeURIComponent(path)}&select=body,fetched_at`, { headers: auth });
-      const hit = r.ok ? (await r.json())[0] : null;
-      if (hit && Date.now() - Date.parse(hit.fetched_at) < maxAge) return hit.body;
-    } catch { /* the cache is only a saving */ }
-  }
+async function numista(path: string): Promise<any> {
   const key = typedKey("NUMISTA_API_KEY");
-  if (!key) throw new AppError("no_prices", "The coin was read, but prices need your Numista key in Supabase. Save it now and get its price later.", 500);
+  if (!key) throw new AppError("no_prices", "Catalogue prices need a Numista key in Supabase.", 500);
+  if (!await call("use_numista", {})) throw new AppError("numista_limit", "This month's catalogue lookups are used up. They start again on the 1st.", 429);
   const get = () => fetch(`https://api.numista.com/v3${path}`, {
     headers: { "Numista-API-Key": key }, signal: AbortSignal.timeout(20_000),
   });
   let res = await get();
   if (res.status === 429) { await new Promise((r) => setTimeout(r, 1200)); res = await get(); } // could just be too fast
   if (res.status === 404) return null;
-  if (res.status === 429) throw new AppError("numista_limit", "Numista's free monthly lookups may be used up. Save the coin now and get its price later from the catalog.", 429);
-  if (res.status === 401 || res.status === 403) throw new AppError("no_prices", "Numista rejected your key. Check NUMISTA_API_KEY in Supabase.", 500);
+  if (res.status === 429) throw new AppError("numista_limit", "This month's catalogue lookups are used up. They start again on the 1st.", 429);
+  if (res.status === 401 || res.status === 403) throw new AppError("no_prices", "Numista rejected the key. Check NUMISTA_API_KEY in Supabase.", 500);
   if (!res.ok) throw new AppError("numista", `Numista didn't answer (HTTP ${res.status}).`, 502);
-  const body = await res.json();
-  if (sk) {
-    try {
-      await fetch(`${base}?on_conflict=path`, {
-        method: "POST",
-        headers: { ...auth, "Content-Type": "application/json", Prefer: "resolution=merge-duplicates" },
-        body: JSON.stringify({ path, body, fetched_at: new Date().toISOString() }),
-      });
-    } catch { /* ignore */ }
-  }
-  return body;
+  return await res.json();
 }
 
 const words = (s: unknown): string[] => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
@@ -214,10 +208,8 @@ export function score(coin: any, c: any): number {
 
 async function findCandidates(coin: any) {
   const main = `${coin.denomination ?? ""} ${coin.country ?? ""}`.trim();
-  // Searching without the year first lets every year of the same coin share one saved answer.
-  // 2 euro coins have hundreds of commemoratives, so those need the year.
-  const many = /^2 euros?$/i.test(coin.denomination ?? "");
-  const tries: [string, number, number][] = [[main, many ? coin.year : 0, many ? 7 : 10], [main, coin.year, 7], [coin.search_terms, coin.year, 7], [main, 0, 7]];
+  // At most two searches: every one counts against the monthly limit.
+  const tries: [string, number, number][] = [[main, coin.year, 7], [coin.search_terms || main, 0, 7]];
   const seen = new Map<number, any>();
   const done = new Set<string>();
   for (const [q, year, enough] of tries) {
@@ -226,7 +218,7 @@ async function findCandidates(coin: any) {
     if (year) p.set("year", String(year));
     if (done.has(p.toString())) continue;
     done.add(p.toString());
-    const res = await numista(`/types?${p}`, 180 * DAY);
+    const res = await numista(`/types?${p}`);
     for (const t of res?.types ?? []) seen.set(t.id, t);
     if ([...seen.values()].some((t) => score(coin, t) >= enough)) break;
   }
@@ -255,35 +247,26 @@ export function pickIssue(issues: any[], coin: any) {
   return [...list].sort((a, b) => rank(a) - rank(b))[0];
 }
 
+/** What the catalogue says right now. Goes to the screen, not into the database. */
 async function details(typeId: number, coin: any) {
-  const type = await numista(`/types/${typeId}?lang=en`, 365 * DAY);
+  const type = await numista(`/types/${typeId}?lang=en`);
   if (!type) throw new AppError("numista", "Numista no longer lists that coin.", 404);
-  const issues = await numista(`/types/${typeId}/issues?lang=en`, 365 * DAY);
+  const issues = await numista(`/types/${typeId}/issues?lang=en`);
   const issue = pickIssue(issues ?? [], coin);
   const prices: Record<string, number> = {};
   if (issue) {
-    const p = await numista(`/types/${typeId}/issues/${issue.id}/prices?currency=EUR&lang=en`, 90 * DAY);
-    if (p?.currency === "EUR") {
-      for (const x of p.prices ?? []) if (GRADES.includes(x.grade) && x.price > 0) prices[x.grade] = x.price;
-    }
+    const p = await numista(`/types/${typeId}/issues/${issue.id}/prices?currency=EUR&lang=en`);
+    if (p?.currency === "EUR") for (const x of p.prices ?? []) if (GRADES.includes(x.grade) && x.price > 0) prices[x.grade] = x.price;
   }
-  const unit = type.value?.currency?.name ?? coin.currency ?? "";
-  const issuer = type.issuer?.name ?? coin.country ?? "";
   return {
-    title: type.title, country: issuer, denomination: type.value?.text ?? coin.denomination,
-    currency: /^euro/i.test(unit) ? "Euro" : unit ? `${unit} (${issuer})` : null,
-    metal: type.composition?.text ?? coin.metal, weight_g: type.weight ?? null, diameter_mm: type.size ?? null,
-    mintage: issue?.mintage ?? null, prices,
-    numista_type_id: type.id, numista_issue_id: issue?.id ?? null,
-    numista_url: `https://en.numista.com/${type.id}`,
-    details: {
-      face_eur: /^euro/i.test(unit) && !type.demonetization?.is_demonetized ? type.value?.numeric_value ?? null : null,
-      ruler: (type.ruler ?? []).map((r: any) => r.name).join(", ") || null,
-      type: type.type ?? null, shape: type.shape ?? null, thickness_mm: type.thickness ?? null,
-      min_year: type.min_year ?? null, max_year: type.max_year ?? null,
-      obverse: type.obverse?.description ?? null, reverse: type.reverse?.description ?? null,
-      edge: type.edge?.description ?? null, issue_comment: issue?.comment ?? null,
-      demonetized: type.demonetization?.is_demonetized ?? null,
+    numista_type_id: type.id, numista_issue_id: issue?.id ?? null, numista_url: `https://en.numista.com/${type.id}`,
+    live: {
+      title: type.title, country: type.issuer?.name ?? "", year: issue?.gregorian_year ?? issue?.year ?? null, prices,
+      years: [...new Set((issues ?? []).map((i: any) => i.gregorian_year ?? i.year).filter(Boolean))].slice(0, 200),
+      metal: type.composition?.text ?? null, weight_g: type.weight ?? null, diameter_mm: type.size ?? null, mintage: issue?.mintage ?? null,
+      ruler: (type.ruler ?? []).map((r: any) => r.name).join(", ") || null, obverse: type.obverse?.description ?? null, reverse: type.reverse?.description ?? null,
+      edge: type.edge?.description ?? null, comment: issue?.comment ?? null,
+      front: type.obverse?.thumbnail ?? null, back: type.reverse?.thumbnail ?? null,
     },
   };
 }
@@ -325,25 +308,30 @@ async function catalogue(coins: any[], byPc = false) {
   }
   return await Promise.all(found.map(async (f, i) => {
     const candidates = f.list.slice(0, f.choose ? 12 : 8).map(({ t }: any) => slim(t));
-    if (f.choose) return { ...f.coin, prices: {}, details: {}, candidates, choose: true, warning: null };
-    let extra: any = {}, warning = f.warning ?? null, pending = !!f.pending;
+    if (f.choose) return { ...f.coin, candidates, choose: true, warning: null };
+    let extra: any = {}, warning = f.pending ? null : f.warning ?? null; const note = f.pending ? f.warning : null;
     if (picks[i]) {
       try { extra = await details(picks[i], f.coin); }
-      catch (e) { warning = (e as Error).message; pending = isLimit(e); if (pending) extra = { numista_type_id: picks[i] }; }
-    } else if (!warning) warning = "No sure catalogue match. Pick one or correct the details.";
-    return { ...f.coin, prices: {}, details: pending ? { pending: true } : {}, ...extra, candidates, warning };
+      catch (e) { extra = { numista_type_id: picks[i], note: (e as Error).message }; }
+    } else if (!warning && !note && f.list.length) warning = "No sure catalogue match. Pick one or correct the details.";
+    return { ...f.coin, ...(note ? { note } : {}), ...extra, candidates, warning };
   }));
 }
 
 function cleanCoin(c: any) {
   const str = (v: unknown, n = 200) => typeof v === "string" ? v.trim().slice(0, n) : "";
   const unit = (v: unknown) => Math.max(0, Math.min(1, Number(v) || 0));
-  const year = Math.trunc(Number(c.year) || 0);
+  const year = Math.trunc(Number(c.year) || 0), denomination = str(c.denomination), currency = str(c.currency), country = str(c.country), euro = /^euro/i.test(currency);
+  // The model's own rough prices: kept only when they make sense together.
+  const e = [c.price_f, c.price_vf, c.price_unc].map(Number), sane = e.every((v) => v > 0 && v < 100_000) && e[0] <= e[1] && e[1] <= e[2];
+  const face = euro ? Number(denomination.replace(",", ".").match(/^\d+(\.\d+)?/)?.[0] ?? 0) * (/cent/i.test(denomination) ? .01 : 1) : 0;
+  const fine = Number(c.fine_g), precious = ["silver", "gold"].includes(c.precious) && fine > 0 && fine < 1100 ? c.precious : null;
   return {
     is_coin: c.is_coin !== false, same_coin: c.same_coin !== false,
     front_box: cleanBox(c.front_box), back_box: cleanBox(c.back_box),
-    country: str(c.country), denomination: str(c.denomination), currency: str(c.currency),
-    title: str(c.denomination), year: year && Math.abs(year) < 2200 ? year : null, year_text: str(c.year_text, 40),
+    country, denomination, currency: euro ? "Euro" : currency && country && !currency.includes("(") ? `${currency} (${country})` : currency,
+    title: str(c.name, 120) || denomination, prices: sane ? { f: e[0], vf: e[1], unc: e[2] } : {},
+    details: { ...(face ? { face_eur: face } : {}), ...(precious ? { precious, fine_g: fine } : {}) }, year: year && Math.abs(year) < 2200 ? year : null, year_text: str(c.year_text, 40),
     mint_mark: str(c.mint_mark, 20), metal: str(c.metal), subject: str(c.subject), inscriptions: str(c.inscriptions, 600),
     search_terms: str(c.search_terms), confidence: unit(c.confidence),
     grade: GRADES.includes(c.grade) ? c.grade : null, grade_confidence: unit(c.grade_confidence), grade_notes: str(c.grade_notes, 400),
@@ -375,14 +363,25 @@ async function lookup(body: any) {
   return { coin: found };
 }
 
+/** Looking up any coin in the world catalogue, without owning it. */
+async function search(body: any) {
+  const q = String(body.q ?? "").trim().slice(0, 100), year = q.match(/\b(1[0-9]{3}|20[0-9]{2})\b/)?.[0];
+  const text = q.replace(year ?? "\0", "").replace(/\s+/g, " ").trim();
+  if (text.length < 2) throw new AppError("input", "Type a country and a coin, for example: Italy 100 lire 1979.");
+  const p = new URLSearchParams({ q: text.toLowerCase(), category: "coin", lang: "en", count: "30" }); if (year) p.set("year", year);
+  return { year: year ? Number(year) : null, coins: ((await numista(`/types?${p}`))?.types ?? []).map(slim) };
+}
+
 export async function handler(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     if (req.method !== "POST") throw new AppError("input", "Use POST.", 405);
-    await requireOwner(req);
+    const user = await whoIs(req);
     const body = await req.json().catch(() => { throw new AppError("input", "Unreadable request."); });
-    if (body.action === "identify") return reply(await identify(body));
-    if (body.action === "lookup") return reply(await lookup(body));
+    const n = Array.isArray(body.coins) ? body.coins.length : 0;
+    if (body.action === "identify") { if (!n || n > MAX_COINS) throw new AppError("input", `Send 1 to ${MAX_COINS} coins at a time.`); return reply(await within(user, "scans", n, () => identify(body))); }
+    if (body.action === "lookup") return reply(await within(user, "lookups", 1, () => lookup(body)));
+    if (body.action === "search") return reply(await within(user, "lookups", 1, () => search(body)));
     throw new AppError("input", "Unknown action.");
   } catch (e) {
     if (e instanceof AppError) return reply({ error: e.message, code: e.code }, e.status);

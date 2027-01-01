@@ -1,6 +1,6 @@
 # Esergo
 
-Scan coins with your phone, get the identification, condition grade and estimated price, and keep them in a catalog by year. It runs on GitHub Pages and Supabase, with your own PC reading the coins (free, no limit) and Numista supplying details and prices. Nothing in it uses Claude.
+Scan coins with your phone, get the identification, condition grade and an estimated value, keep them in a catalog by year, and buy and sell them with other members. It runs on GitHub Pages and Supabase, with your own PC reading the coins (free, no limit) and Numista supplying details and prices. Nothing in it uses Claude.
 
 ## Setup (do this on a computer)
 
@@ -10,16 +10,15 @@ Scan coins with your phone, get the identification, condition grade and estimate
 
 ### 2. Supabase
 1. Create a free project at supabase.com.
-2. **SQL Editor:** paste all of `supabase/schema.sql` and press Run.
-3. **Authentication > Users > Add user:** create your own email and password, and tick auto-confirm.
+2. **Authentication > Users > Add user:** create your own email and password, and tick auto-confirm. The first account becomes the owner.
+3. **SQL Editor:** run all of `supabase/schema.sql`, then all of `supabase/market.sql`.
 4. **Authentication > Sign In / Providers:** turn off new sign-ups.
-5. **Edge Functions > Deploy a new function > Via editor:** name it exactly `scan`, replace the sample with `supabase/functions/scan/index.ts`, and deploy. Leave JWT verification on.
+5. **Edge Functions > Deploy a new function > Via editor:** name it exactly `scan`, replace the sample with `supabase/functions/scan/index.ts`, and deploy. Leave JWT verification on. Do the same for `valuer` and `members`, with JWT verification off: they check the caller themselves.
 6. **Edge Functions > Secrets**, add:
 
    | Name | Value |
    |---|---|
    | `NUMISTA_API_KEY` | your Numista key |
-   | `ALLOWED_EMAIL` | the email from step 3 (or put your user id in `OWNER_ID` in the function) |
    | `GEMINI_API_KEY` | optional, your Gemini key |
 
 7. **Project Settings > API Keys:** copy the project URL and the **publishable** key.
@@ -50,23 +49,31 @@ Never put the Gemini, Numista or Supabase **secret** keys in GitHub. The publish
 
 ## What is unlimited, and what isn't
 - **Reading and grading coins:** unlimited while the PC scanner runs. The phone finds the coins by itself.
-- **Prices:** Numista allows 2,000 free lookups a month. A coin type seen for the first time uses about 4, another year of it about 1, a repeat 0. If they run out, save the coins anyway and press "Get missing prices" the next month.
+- **Catalogue lookups:** Numista allows 2,000 free requests a month for the whole app. A scan uses 4 or 5. The app stops at 1,950 and keeps reading coins without the catalogue.
+- **Scans:** 25 a month per tester. Change `scan_limit` in the `members` table for one person.
 - **Storage:** free Supabase holds 1 GB of photos, roughly 10,000 coins.
 
-## Value over time
-- `supabase/functions/valuer` is a separate agent. It runs every night at 03:17 UTC (schedule at the end of `schema.sql`) and whenever you save a coin.
-- It stores only real figures: a coin's face value in the year it came out, converted to euros, and Numista prices from the day you added it. It refreshes at most 25 prices a night.
-- Everything between and after those points is an estimate made in the app, drawn dashed. The ten-year range starts from the coin's own growth, limited to between -2% and 5% a year, plus a margin. It is not financial advice.
-- Deploy it with JWT verification off: it checks the caller itself.
+## Values
+- Numista's answers are shown live and never stored, because its licence doesn't allow that for a public app. Only catalogue numbers are kept.
+- A new coin starts with a rough AI estimate. Three finished sales in a similar condition replace it. Silver and gold coins are never worth less than their metal.
+- `supabase/functions/valuer` runs every night at 03:17 UTC and when a coin is saved. It makes no Numista lookups.
+- Everything drawn dashed is an estimate. It is not financial advice.
+
+## Members and the market
+- The owner makes invitation links in Menu > Invite testers, up to 20. Google requires billing on the Gemini key before the app is offered to people in the EU.
+- All market rules are database functions in `supabase/market.sql`. A sale becomes a price only when the buyer confirms the coin has arrived.
+- The app handles no payments. Members settle directly.
+- `docs/privacy.html` holds the privacy page and market rules. Put your own name and address there.
 
 ## Good to know
 - To force a certain LM Studio model, put its name in `model` in `pc/coin_scanner.json`. Keep that file private: it keeps you signed in.
 - Grades go G, VG, F, VF, XF, AU, UNC. They are estimates from photos. Tap another grade and the price follows.
-- If the exact grade has no price, the nearest priced grade is used. If the year has no price, the app says "No price". Spendable euro coins count for at least face value.
-- Saved Numista answers are reused (prices for 90 days), so repeat coins use little of your quota. Check Numista's API terms before sharing the app.
+- If the exact grade has no price, the nearest priced grade is used. Spendable euro coins count for at least face value.
 - Photos read by your PC go only through your own Supabase. If the Gemini backup is used, they also go to Google. If you open the app to other people in the EU, Google requires the paid tier.
 - Free Supabase projects pause when unused for about a week. Open the Supabase dashboard to resume.
 - To change the Gemini model, add a secret `GEMINI_MODELS`, for example `gemini-3.8-flash,gemini-3.5-flash-lite`. The second is used when the first hits its limit.
 
 ## Tests
 The services are simulated. `node --test tests/*.test.mjs` and `deno test --no-check --allow-env --allow-read tests/`
+
+Database rules: `tests/market.sql`, on a local Postgres.

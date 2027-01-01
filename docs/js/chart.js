@@ -31,3 +31,21 @@ export function valueChart(h, d, money) {
   return h("figure", { class: "value" }, svg, out, h("div", { class: "keys" }, h("span", {}, h("i", { class: "k-real" }), "Recorded"), h("span", {}, h("i", { class: "k-guess" }), "Estimate"), h("span", {}, h("i", { class: "k-fan" }), "Range ahead")),
     h("details", {}, h("summary", {}, "See the figures"), h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Year"), h("th", {}, "Value"), h("th", {}, "Kind"))), h("tbody", {}, pick.map((p, i) => h("tr", {}, h("td", {}, p.t === d.today ? "Today" : year(p.t)), h("td", {}, p.t > d.today ? `${money(p.lo)} to ${money(p.hi)}` : money(p.v)), h("td", {}, p.t > d.today ? "Estimate" : d.real.includes(p) ? "Recorded" : i === 0 && d.starts ? "Face value" : "Estimate")))))));
 }
+
+/** Recorded prices only, on their own scale. points: [{t, v}] from old to new. */
+export function lineChart(h, points, money) {
+  const out = h("p", { class: "readout", "aria-live": "polite" }), day = (t) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  if (points.length < 2) { out.textContent = points.length ? `First recorded on ${day(points[0].t)}. The line starts with the next one.` : "Nothing recorded yet."; return out; }
+  const vs = points.map((p) => p.v), a = Math.min(...vs), b = Math.max(...vs), pad = (b - a || b || 1) * .15, lo = Math.max(0, a - pad), hi = b + pad, t0 = points[0].t, t1 = points.at(-1).t, span = t1 - t0;
+  const x = (p, i) => L + 10 + (span ? (p.t - t0) / span : i / (points.length - 1)) * (W - L - R - 10), y = (v) => H - B - (v - lo) / (hi - lo) * (H - T - B);
+  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img", tabindex: 0, "aria-label": `${points.length} recorded prices, from ${money(vs[0])} to ${money(vs.at(-1))}.` });
+  for (const v of [lo, (lo + hi) / 2, hi]) svg.append(s("line", { x1: L + 6, x2: W - R, y1: y(v), y2: y(v), class: "grid-line" }), s("text", { x: L, y: y(v) + 4, "text-anchor": "end" }, v >= 1000 ? `€${(v / 1000).toFixed(1)}k` : v >= 100 ? `€${Math.round(v)}` : `€${v.toFixed(2)}`));
+  svg.append(s("path", { d: points.map((p, i) => `${i ? "L" : "M"}${x(p, i).toFixed(1)} ${y(p.v).toFixed(1)}`).join(""), class: "real" }), s("circle", { cx: x(points.at(-1), points.length - 1), cy: y(vs.at(-1)), r: 5, class: "dot" }), s("text", { x: L + 10, y: H - 8 }, day(t0)), s("text", { x: W - R, y: H - 8, "text-anchor": "end" }, day(t1)));
+  const spot = s("circle", { r: 5, class: "spot", visibility: "hidden" }); svg.append(spot); let at = points.length - 1;
+  const pick = (i) => { at = Math.max(0, Math.min(points.length - 1, i)); spot.setAttribute("cx", x(points[at], at)); spot.setAttribute("cy", y(vs[at])); spot.setAttribute("visibility", "visible"); out.textContent = `${day(points[at].t)}: ${money(vs[at])}`; };
+  const go = (e) => { const r = svg.getBoundingClientRect(), px = (e.clientX - r.left) / r.width * W; let best = 0; points.forEach((p, i) => { if (Math.abs(x(p, i) - px) < Math.abs(x(points[best], best) - px)) best = i; }); pick(best); };
+  svg.addEventListener("pointerdown", go); svg.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse" || e.pressure > 0) go(e); });
+  svg.addEventListener("keydown", (e) => { const k = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (k) { e.preventDefault(); pick(at + k); } });
+  out.textContent = "Slide along the line to see each price.";
+  return h("figure", { class: "value" }, svg, out);
+}

@@ -19,7 +19,7 @@ test("a missed coin stays unpaired", () => {
   assert.deepEqual(pairCoins([f[0]], [f[0], f[2]]), [[0, 0], [null, 1]]);
 });
 test("price follows the grade and is never invented", () => {
-  assert.deepEqual(priceFor({ f: 1, vf: 2, xf: 5 }, "vf"), { value_eur: 2, value_low: 1, value_high: 5, value_source: "numista" });
+  assert.deepEqual(priceFor({ f: 1, vf: 2, xf: 5 }, "vf"), { value_eur: 2, value_low: 1, value_high: 5, value_source: "estimate" });
   assert.equal(priceFor({ f: 1, unc: 9 }, "au").value_eur, 9); assert.equal(priceFor({}, "vf").value_eur, null);
   assert.equal(priceFor({ vf: 1.2 }, "vf", 2).value_eur, 2);
 });

@@ -119,6 +119,15 @@ summary { cursor: pointer; min-height: 54px; display: flex; align-items: center;
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
 .view.off { visibility: hidden; }
 
+/* market */
+.dock.three { gap: .5rem; } .dock.three button { flex: 1 1 0; padding-inline: .4rem; }
+select, textarea { width: 100%; min-height: 52px; padding: .7rem .9rem; border: 1.5px solid var(--line); border-radius: 12px; background: #1b070ecc; color: var(--light); font: inherit; font-size: 1rem; }
+.check { display: flex; gap: .8rem; align-items: start; } .check input { flex: none; width: 24px; height: 24px; min-height: 0; margin: 0; accent-color: var(--gold); }
+.quote, .trade { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: center; gap: 1rem; padding: .9rem 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; } button.quote, button.trade { cursor: pointer; } .quote:focus-visible, .trade:focus-visible { outline: 3px solid var(--verd); outline-offset: 3px; }
+.quote > span { display: grid; } .quote .end { text-align: right; flex: none; } .trade .disc { flex: none; width: 64px; } .trade h1 { font-size: 1.5rem; } .coin .trade .tight { text-align: left; justify-items: start; margin: 0; }
+.mid { text-align: center; color: var(--gold); } .up { color: var(--verd); } .down { color: var(--alert); } .wrap { flex-wrap: wrap; }
+.talk { display: grid; gap: .6rem; } .talk p { justify-self: start; max-width: 85%; padding: .7rem 1rem; border-radius: 16px 16px 16px 4px; background: var(--fold); overflow-wrap: anywhere; white-space: pre-wrap; } .talk .mine { justify-self: end; background: #6b2a3c; border-radius: 16px 16px 4px 16px; } .talk span { display: block; color: var(--light); }
+
 /* discover */
 .dock .plain { flex: 0 1 9rem; }
 .scene.pairing .dock .plain, .scene.results .dock .plain, .scene.coin .dock .plain { flex: 1; }
