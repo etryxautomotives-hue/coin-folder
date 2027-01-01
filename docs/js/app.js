@@ -170,6 +170,7 @@ function loginScreen() {
   const go = h("button", {}, "Sign in"), [front, back] = ours();
   const eye = h("button", { type: "button", class: "text small", onclick() { const on = pass.type === "password"; pass.type = on ? "text" : "password"; eye.textContent = on ? "Hide password" : "Show password"; } }, "Show password");
   show("gate", null, stage({ front, back, label: "Esergo coin. Tap to turn it over." }).el, h("h1", { class: "name" }, "Esergo"), h("p", { class: "lead" }, "Every coin you own, in its best light."),
+    h("p", { class: "soft" }, "Scan a coin, see what it is and what it's worth, have its condition graded by other collectors, and trade it."),
     h("form", { class: "stack", onsubmit(e) {
       e.preventDefault();
       busy(go, "Signing in", async () => {
@@ -177,8 +178,10 @@ function loginScreen() {
         if (error) throw new Error(error.message === "Invalid login credentials" ? "Wrong email or password." : error.message);
         user = data.user; await enter();
       });
-    } }, h("label", { class: "field" }, "Email", email), h("div", { class: "tight" }, h("label", { class: "field" }, "Password", pass), eye), go), h("button", { class: "text", onclick: resetScreen }, "Forgot your password?"), h("button", { class: "plain", onclick: joinScreen }, "I have an invitation"), installButton());
+    } }, h("label", { class: "field" }, "Email", email), h("div", { class: "tight" }, h("label", { class: "field" }, "Password", pass), eye), go), h("button", { class: "text", onclick: resetScreen }, "Forgot your password?"), h("button", { class: "plain", onclick: joinScreen }, "I have an invitation"), askPlace(), installButton());
 }
+/** Esergo is invitation only during the test, so a visitor without one gets a way to ask. */
+const askPlace = () => h("p", { class: "soft small" }, "No invitation yet? ", h("a", { href: "mailto:etryxautomotives@gmail.com?subject=" + encodeURIComponent("A test place for Esergo") + "&body=" + encodeURIComponent("Hello, I'd like to test Esergo. I am 18 or older. I collect: ") }, "Ask for a test place"), ". It's free, and there are 20 places.");
 /** Calls the "members" function and turns its answers into readable errors. */
 async function members(action, body = {}) {
   const { data, error } = await db.functions.invoke("members", { body: { action, ...body } }); if (!error) return data;
@@ -223,7 +226,7 @@ function joinScreen() {
       });
     } }, h("label", { class: "field" }, "Invitation code", code), h("label", { class: "field" }, "Your name in the market", name), h("label", { class: "field" }, "Email", email), h("label", { class: "field" }, "Password, at least 10 characters", pass),
       h("p", { class: "soft small" }, "After this you get a recovery code, in case you ever forget your password."),
-      h("label", { class: "check" }, adult, h("span", {}, "I am 18 or older.")), h("label", { class: "check" }, agree, h("span", {}, "I have read the ", h("a", { href: "privacy.html", target: "_blank" }, "privacy page and market rules"), ", and agree to the rules.")), go), h("button", { class: "text", onclick: loginScreen }, "I already have an account"));
+      h("label", { class: "check" }, adult, h("span", {}, "I am 18 or older.")), h("label", { class: "check" }, agree, h("span", {}, "I have read the ", h("a", { href: "privacy.html", target: "_blank" }, "privacy page and market rules"), ", and agree to the rules.")), go), h("button", { class: "text", onclick: loginScreen }, "I already have an account"), askPlace());
 }
 
 async function load() {
