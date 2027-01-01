@@ -89,3 +89,11 @@ Deno.test("members' photos never go to a free Gemini key", async () => {
   boss = true; mode = "429"; eq((await post(one)).b.coins[0].title, "100 Lire, FAO"); mode = ""; boss = false; Deno.env.set("GEMINI_BILLING", "On"); calls.length = 0; await post(one); eq(calls.some((c) => c.startsWith("generative")), true);
   for (const k of ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_AI_TOKEN", "GEMINI_BILLING"]) Deno.env.delete(k); boss = true;
 });
+
+Deno.test("cloudflare reads each coin on its own, and finds keys in a pasted example", async () => {
+  const id = "0123456789abcdef".repeat(2), tok = "cfut_" + "x".repeat(40); boss = false; mode = ""; cf.length = 0;
+  Deno.env.set("PASTED", `curl \\\n https://api.cloudflare.com/client/v4/accounts/${id}/ai/run/x -H "Authorization: Bearer ${tok}" -d '{}'`);
+  const r = await post({ ...one, coins: [one.coins[0], one.coins[0], one.coins[0]] }); Deno.env.delete("PASTED"); boss = true;
+  const seen = cf.filter((c) => c.messages[0].content.some((p: any) => p.type === "image_url"));
+  eq([r.b.coins.length, r.b.coins.every((c: any) => c.is_coin), seen.length, seen[1].messages[0].content[1].text], [3, true, 3, "Coin 1, front:"]);
+});

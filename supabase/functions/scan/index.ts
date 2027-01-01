@@ -125,16 +125,28 @@ async function gemini(parts: unknown[], schema: unknown, patience = 15_000): Pro
 }
 
 // ---------- Gemma on Cloudflare ----------
-const cloudKeys = () => [typedKey("CLOUDFLARE_ACCOUNT_ID"), typedKey("CLOUDFLARE_AI_TOKEN")];
+function cloudKeys(): string[] {
+  const two = [typedKey("CLOUDFLARE_ACCOUNT_ID"), typedKey("CLOUDFLARE_AI_TOKEN")]; if (two.every(Boolean)) return two;
+  // Cloudflare's whole example command pasted as one secret holds both.
+  for (const v of Object.values(Deno.env.toObject())) { const a = v.includes("api.cloudflare.com") && v.match(/accounts\/([0-9a-f]{32})\b/)?.[1], k = v.match(/Bearer\s+([A-Za-z0-9_-]{30,})/)?.[1]; if (a && k) return [a, k]; }
+  return two;
+}
 const lower = (s: any): any => Array.isArray(s) ? s.map(lower) : s && typeof s === "object" ? Object.fromEntries(Object.entries(s).map(([k, v]) => [k, k === "type" && typeof v === "string" ? v.toLowerCase() : k === "required" || k === "enum" ? v : lower(v)])) : s;
+/** Several coins are read side by side, one request each, so a long answer about one can't cut off the others. */
 async function cloud(parts: any[], schema: unknown): Promise<any> {
+  const one = async (p: any[]) => { try { return await cloudOne(p, schema); } catch (e) { if ((e as AppError).code === "rate_limited") throw e; return await cloudOne(p, schema); } };
+  const photos = parts.filter((p) => p.inline_data).length; if (!photos) return cloudOne(parts, schema); if (photos <= 2) return one(parts);
+  const sets: any[][] = []; for (let i = 1; i < parts.length; i += 4) sets.push(parts.slice(i, i + 4));
+  return (await Promise.all(sets.map((s) => one([parts[0], ...s])))).map((l, index) => ({ ...(l?.[0] ?? { is_coin: false }), index }));
+}
+async function cloudOne(parts: any[], schema: unknown): Promise<any> {
   const [account, token] = cloudKeys(), began = Date.now(), list = lower(schema);
   const content = [...parts.map((p) => p.text ? { type: "text", text: p.text } : { type: "image_url", image_url: { url: `data:image/jpeg;base64,${p.inline_data.data}` } }), { type: "text", text: `Answer with JSON only: {"list": [...]}, one entry per coin, following this schema for each entry: ${JSON.stringify(list.items)}` }];
   let res: Response;
   try {
     res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/ai/v1/chat/completions`, {
-      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, signal: AbortSignal.timeout(90_000),
-      body: JSON.stringify({ model: env("CLOUDFLARE_MODEL") || "@cf/google/gemma-4-26b-a4b-it", messages: [{ role: "user", content }], max_tokens: 4000, temperature: 0, response_format: { type: "json_schema", json_schema: { name: "coins", schema: { type: "object", properties: { list }, required: ["list"] } } } }),
+      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, signal: AbortSignal.timeout(60_000),
+      body: JSON.stringify({ model: env("CLOUDFLARE_MODEL") || "@cf/google/gemma-4-26b-a4b-it", messages: [{ role: "user", content }], max_tokens: 8000, temperature: 0, response_format: { type: "json_schema", json_schema: { name: "coins", schema: { type: "object", properties: { list }, required: ["list"] } } } }),
     });
   } catch (e) { throw new AppError("gemini", `The coin reader didn't answer (${(e as Error).name}). Try again.`, 502); }
   console.log("cloudflare", res.status, Date.now() - began, "ms");
@@ -193,7 +205,7 @@ Return one entry per coin, with the same index.
 - year: Gregorian year of the coin as a number, 0 if it cannot be read. Never guess a year from the design alone. year_text: the date exactly as struck, or "".
 - mint_mark: letter(s) or "". metal: likely metal. subject: main design or commemorative subject in a few English words.
 - search_terms: the best short catalogue search, without the year.
-- same_coin: false if the two photos clearly can't be two sides of one coin. is_coin: false if it is not a coin.
+- same_coin: normally true, since the two sides of a coin show different designs. false only if country, metal or size clearly contradict each other. is_coin: false if it is not a coin.
 - front_box, back_box: tight box around the coin in each photo, [ymin, xmin, ymax, xmax], 0-1000.
 - confidence: 0 to 1 for the identification as a whole. Be honest: lower it for wear, blur or an unread date.
 - grade: the condition, judged on the weaker side.
