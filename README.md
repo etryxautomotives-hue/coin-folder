@@ -1,5 +1,7 @@
 # Esergo
 
+© 2026–2027 Miro Matton. All rights reserved. This is not open source: see LICENSE.
+
 Scan coins with your phone, get the identification, condition grade and an estimated value, keep them in a catalog by year, and buy and sell them with other members. It runs on GitHub Pages and Supabase, with your own PC reading the coins (free, no limit) and Numista supplying details and prices. Nothing in it uses Claude.
 
 ## Setup (do this on a computer)

@@ -1,0 +1,15 @@
+Copyright (c) 2026-2027 Miro Matton, Belgium. All rights reserved.
+
+Esergo, including its name, coin emblem, design, texts and source code, is not
+open source. This repository is public so that the app can be published from it.
+You may look at it. Without written permission from Miro Matton you may not
+copy, change, publish, sell or host it, or use it to make another product,
+except where the law or GitHub's terms of service allow it.
+
+Journalists, clubs and reviewers may use screenshots of Esergo when they write
+or talk about it.
+
+Parts made by others keep their own licences, which are in docs/vendor:
+Supabase JS, and the typefaces Archivo and Marcellus.
+
+Permission and questions: etryxautomotives@gmail.com
