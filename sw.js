@@ -1,5 +1,5 @@
 // Network first, so a new upload to GitHub shows up straight away. The cache only covers going offline.
-const CACHE = "esergo-3";
+const CACHE = "esergo-4";
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((x) => x !== CACHE).map((x) => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener("fetch", (e) => {
