@@ -39,7 +39,7 @@ export function recogniser(db, scan) {
     const base = { ...coin, choose: undefined, warning: sure ? null : "Several catalogue entries fit. Check the match." };
     if (!id) return { ...base, warning: "No sure catalogue match. Pick one or correct the details." };
     try { return { ...base, ...(await scan("lookup", { coin: raw, type_id: id })).coin }; }
-    catch (e) { return { ...base, numista_type_id: id, details: ["numista_limit", "no_prices"].includes(e.code) ? { pending: true } : {}, warning: e.message }; }
+    catch (e) { return { ...base, numista_type_id: id, note: e.message }; }
   }
   /** pairs: [{front, back}] canvases. Calls done(pair, coin) for each, returns {failed, error}. */
   async function read(pairs, { done, status }) {
@@ -73,7 +73,7 @@ export function recogniser(db, scan) {
           if (e.code === "rate_limited" && !attempt && pairs.length > 1) { status("Gemini's free limit per minute is reached. Continuing in one minute.", i); await wait(61000); continue; }
           error = e.code === "rate_limited" ? "Gemini's free limit is used up. Start the scanner on your PC to go on without limits." : e.message;
           failed.push(...part); code = e.code;
-          if (["rate_limited", "pc_off", "auth", "setup"].includes(e.code)) { failed.push(...pairs.slice(i + 5)); i = pairs.length; }
+          if (["rate_limited", "pc_off", "auth", "setup", "limit"].includes(e.code)) { failed.push(...pairs.slice(i + 5)); i = pairs.length; }
           break;
         }
       }

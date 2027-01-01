@@ -1,12 +1,14 @@
 // The sums behind Discover: rarity, achievements, countries and value over time. No screen code here.
 import { LAND, DOTS } from "./world.js";
+import { priceFor } from "./value.js";
 const YEAR = 365.25 * 864e5;
 
 // ---------- rarity ----------
 /** Our own rule of thumb from price and mintage, not an official rating. */
 export function rarity(c) {
-  const v = Number(c.value_eur) || 0, m = Number(c.mintage) || 0;
-  if (c.value_source === "manual") return null; // a price you typed is not a find
+  // Only a catalogue price, a real sale or metal counts. A price you typed or an estimate is not a find.
+  const live = c.live ? priceFor(c.live.prices, c.grade).value_eur : null, v = Number(live ?? (["manual", "estimate"].includes(c.value_source) ? 0 : c.value_eur)) || 0, m = Number(c.live?.mintage ?? c.mintage) || 0;
+  if (c.value_source === "manual") return null;
   if (v >= 50 || (m && m < 20000)) return { rank: 3, name: "Treasure", why: m && m < 20000 ? `Only ${m.toLocaleString("en-IE")} were made` : "Worth €50 or more" };
   if (v >= 15 || (m && m < 200000)) return { rank: 2, name: "Rare find", why: m && m < 200000 ? `Only ${m.toLocaleString("en-IE")} were made` : "Worth €15 or more" };
   if (v >= 5 || (m && m < 1000000)) return { rank: 1, name: "Good find", why: m && m < 1000000 ? "Fewer than a million were made" : "Worth €5 or more" };

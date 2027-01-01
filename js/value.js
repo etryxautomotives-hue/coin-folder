@@ -9,7 +9,7 @@ export const GRADE_HELP = {
 };
 
 /** Price at the coin's grade; the range runs one grade down to one grade up. */
-export function priceFor(prices = {}, grade, face = null) {
+export function priceFor(prices = {}, grade, face = null, source = "estimate") {
   const have = GRADES.filter((g) => prices[g] > 0);
   const none = { value_eur: null, value_low: null, value_high: null, value_source: null };
   let out = none;
@@ -19,7 +19,7 @@ export function priceFor(prices = {}, grade, face = null) {
     const best = near(have);
     const window = GRADES.slice(Math.max(0, at - 1), at + 2).filter((g) => prices[g] > 0).map((g) => prices[g]);
     const all = [...window, prices[best]];
-    out = { value_eur: prices[best], value_low: Math.min(...all), value_high: Math.max(...all), value_source: "numista" };
+    out = { value_eur: prices[best], value_low: Math.min(...all), value_high: Math.max(...all), value_source: source };
   }
   // A euro coin you can still spend is never worth less than its face value.
   if (face > 0 && (out.value_eur ?? 0) < face) {
