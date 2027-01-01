@@ -11,7 +11,7 @@ Scan coins with your phone, get the identification, condition grade and an estim
 ### 2. Supabase
 1. Create a free project at supabase.com.
 2. **Authentication > Users > Add user:** create your own email and password, and tick auto-confirm. The first account becomes the owner.
-3. **SQL Editor:** run all of `supabase/schema.sql`, `supabase/market.sql` and `supabase/grading.sql`, in that order.
+3. **SQL Editor:** run all of `supabase/schema.sql`, `supabase/market.sql`, `supabase/grading.sql` and `supabase/recovery.sql`, in that order.
 4. **Authentication > Sign In / Providers:** turn off new sign-ups.
 5. **Edge Functions > Deploy a new function > Via editor:** name it exactly `scan`, replace the sample with `supabase/functions/scan/index.ts`, and deploy. Leave JWT verification on. Do the same for `valuer` and `members`, with JWT verification off: they check the caller themselves.
 6. **Edge Functions > Secrets**, add:
@@ -67,6 +67,7 @@ Never put the Gemini, Numista or Supabase **secret** keys in GitHub. The publish
 
 ## Members and the market
 - The owner makes invitation links in Menu > Invite testers, up to 20. Google allows only its paid tier for other people in the EU, so members' coins are never sent to a free Gemini key. Without another reader they type what the coin is and the catalogue finds it.
+- Passwords are reset without email: with the recovery code shown when joining (Menu > New recovery code makes another), or with a one-day link from Menu > Invite testers > Reset password.
 - All market rules are database functions in `supabase/market.sql`. A sale becomes a price only when the buyer confirms the coin has arrived.
 - The app handles no payments. Members settle directly.
 - `docs/privacy.html` holds the privacy page and market rules. Put your own name and address there.
