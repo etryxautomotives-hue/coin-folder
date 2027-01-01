@@ -2,8 +2,10 @@
 // Supabase dashboard (Edge Functions > Deploy a new function > name it "scan").
 //
 // Secrets to set: NUMISTA_API_KEY (prices and details)
-// Optional:       GEMINI_API_KEY (backup for when your PC is off),
-//                 GEMINI_MODELS (comma separated, tried in this order)
+// Who reads the photos: the owner's coins go to Gemini (GEMINI_API_KEY, free tier). Members' coins go to Gemma on
+// Cloudflare (CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_AI_TOKEN, 10,000 free units a day). Google only allows its paid
+// tier for other people in the EU: set GEMINI_BILLING to "on" once billing is switched on, and Gemini reads for all.
+// Without a reader the app lets people say what the coin is. GEMINI_MODELS: comma separated, tried in this order.
 //
 // Only members (see market.sql) can use it, each with a monthly limit.
 // What Numista answers is shown once, under "live", and never stored: its licence doesn't allow that for a
@@ -56,12 +58,14 @@ async function call(fn: string, args: unknown): Promise<any> {
   if (!r.ok) throw new Error(`${fn}: ${r.status} ${(await r.text()).slice(0, 200)}`);
   return await r.json();
 }
-async function whoIs(req: Request): Promise<string> {
+async function whoIs(req: Request): Promise<{ user: string; owner: boolean }> {
   const res = await fetch(`${env("SUPABASE_URL")}/auth/v1/user`, {
     headers: { Authorization: req.headers.get("Authorization") ?? "", apikey: req.headers.get("apikey") || env("SUPABASE_ANON_KEY") },
   });
   if (!res.ok) throw new AppError("auth", "Your session has ended. Sign in again.", 401);
-  return (await res.json()).id;
+  const user = (await res.json()).id, k = secretKey();
+  const m = await fetch(`${env("SUPABASE_URL")}/rest/v1/members?select=role&user_id=eq.${user}`, { headers: { apikey: k, ...(k.startsWith("sb_") ? {} : { Authorization: `Bearer ${k}` }) } });
+  return { user, owner: m.ok && (await m.json())[0]?.role === "owner" };
 }
 /** Takes n from this month's allowance, and gives it back when the work fails. */
 async function within<T>(user: string, kind: "scans" | "lookups", n: number, work: () => Promise<T>): Promise<T> {
@@ -87,7 +91,7 @@ function checkImage(i: unknown): Img {
 /** patience: how long a model gets before the next one takes over. */
 async function gemini(parts: unknown[], schema: unknown, patience = 15_000): Promise<any> {
   const key = typedKey("GEMINI_API_KEY");
-  if (!key) throw new AppError("pc_off", "No coin reader is on. Start the scanner on your PC, or add a free Gemini key in Supabase.", 503);
+  if (!key) throw new AppError("no_reader", "No coin reader is connected.", 503);
   let limited = false, last = "";
   for (const [i, model] of MODELS.entries()) {
     const call = (config: unknown) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
@@ -118,6 +122,38 @@ async function gemini(parts: unknown[], schema: unknown, patience = 15_000): Pro
     throw new AppError("rate_limited", "Gemini's free limit is reached. Wait a minute and retry. If it still fails, the daily limit is used up.", 429);
   }
   throw new AppError("gemini", `Gemini didn't answer (${last}). Check GEMINI_API_KEY and GEMINI_MODELS.`, 502);
+}
+
+// ---------- Gemma on Cloudflare ----------
+const cloudKeys = () => [typedKey("CLOUDFLARE_ACCOUNT_ID"), typedKey("CLOUDFLARE_AI_TOKEN")];
+const lower = (s: any): any => Array.isArray(s) ? s.map(lower) : s && typeof s === "object" ? Object.fromEntries(Object.entries(s).map(([k, v]) => [k, k === "type" && typeof v === "string" ? v.toLowerCase() : k === "required" || k === "enum" ? v : lower(v)])) : s;
+async function cloud(parts: any[], schema: unknown): Promise<any> {
+  const [account, token] = cloudKeys(), began = Date.now(), list = lower(schema);
+  const content = [...parts.map((p) => p.text ? { type: "text", text: p.text } : { type: "image_url", image_url: { url: `data:image/jpeg;base64,${p.inline_data.data}` } }), { type: "text", text: `Answer with JSON only: {"list": [...]}, one entry per coin, following this schema for each entry: ${JSON.stringify(list.items)}` }];
+  let res: Response;
+  try {
+    res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/ai/v1/chat/completions`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, signal: AbortSignal.timeout(90_000),
+      body: JSON.stringify({ model: env("CLOUDFLARE_MODEL") || "@cf/google/gemma-4-26b-a4b-it", messages: [{ role: "user", content }], max_tokens: 4000, temperature: 0, response_format: { type: "json_schema", json_schema: { name: "coins", schema: { type: "object", properties: { list }, required: ["list"] } } } }),
+    });
+  } catch (e) { throw new AppError("gemini", `The coin reader didn't answer (${(e as Error).name}). Try again.`, 502); }
+  console.log("cloudflare", res.status, Date.now() - began, "ms");
+  if (res.status === 429) throw new AppError("rate_limited", "Today's free coin readings are used up. They start again at midnight UTC. You can still say yourself what the coin is.", 429);
+  if (!res.ok) { console.error("cloudflare", (await res.text()).slice(0, 400)); throw new AppError("gemini", `The coin reader didn't answer (HTTP ${res.status}).`, 502); }
+  const said = (await res.json()).choices?.[0]?.message?.content, text = typeof said === "string" ? said : JSON.stringify(said ?? "");
+  try { const o = JSON.parse(text.slice(text.search(/[\[{]/), Math.max(text.lastIndexOf("}"), text.lastIndexOf("]")) + 1)); return Array.isArray(o) ? o : o.list; }
+  catch { throw new AppError("gemini", "The coin reader gave an unreadable answer. Try again.", 502); }
+}
+/** Which readers may be used for this person, best first. */
+function readers(owner: boolean) {
+  const l: ((p: any[], s: unknown, patience?: number) => Promise<any>)[] = [];
+  if (typedKey("GEMINI_API_KEY") && (owner || env("GEMINI_BILLING").toLowerCase() === "on")) l.push(gemini);
+  if (cloudKeys().every(Boolean)) l.push(cloud);
+  return l;
+}
+async function read(owner: boolean, parts: any[], schema: unknown, patience?: number): Promise<any> {
+  const list = readers(owner); if (!list.length) throw new AppError("no_reader", "No coin reader is connected.", 503);
+  for (const [i, f] of list.entries()) { try { return await f(parts, schema, patience); } catch (e) { if (i === list.length - 1) throw e; } }
 }
 
 const S = { type: "STRING" }, N = { type: "NUMBER" }, B = { type: "BOOLEAN" };
@@ -272,11 +308,11 @@ async function details(typeId: number, coin: any) {
 }
 
 // Several near-identical catalogue entries (common with commemoratives): ask once for the whole batch.
-async function choose(items: { i: number; coin: any; list: any[] }[]) {
+async function choose(owner: boolean, items: { i: number; coin: any; list: any[] }[]) {
   const text = items.map(({ i, coin, list }) =>
     `Coin ${i}: ${JSON.stringify({ country: coin.country, denomination: coin.denomination, year: coin.year, metal: coin.metal, subject: coin.subject, inscriptions: coin.inscriptions })}\n` +
     list.map(({ t }) => `  id ${t.id}: ${t.title} | ${t.issuer?.name} | ${t.min_year}-${t.max_year}`).join("\n")).join("\n\n");
-  const out = await gemini([{ text: "Match each coin to one catalogue entry. Use only the listed ids. Answer id 0 if none fits.\n\n" + text }],
+  const out = await read(owner, [{ text: "Match each coin to one catalogue entry. Use only the listed ids. Answer id 0 if none fits.\n\n" + text }],
     { type: "ARRAY", items: { type: "OBJECT", properties: { index: Int, id: Int }, required: ["index", "id"] } }, 10_000);
   return new Map<number, number>((out ?? []).map((x: any) => [x.index, x.id]));
 }
@@ -284,7 +320,7 @@ async function choose(items: { i: number; coin: any; list: any[] }[]) {
 const isLimit = (e: unknown) => e instanceof AppError && ["numista_limit", "no_prices"].includes(e.code);
 
 /** byPc: leave close calls to the model on the PC instead of using Gemini. */
-async function catalogue(coins: any[], byPc = false) {
+async function catalogue(owner: boolean, coins: any[], byPc = false) {
   const found: any[] = await Promise.all(coins.map(async (coin) => {
     if (coin.is_coin === false) return { coin, list: [], warning: "No coin found in these photos." };
     try { return { coin, list: await findCandidates(coin) }; }
@@ -296,7 +332,7 @@ async function catalogue(coins: any[], byPc = false) {
   if (byPc) for (const { i } of unsure) { found[i].choose = true; picks[i] = 0; }
   else if (unsure.length) {
     try {
-      const chosen = await choose(unsure);
+      const chosen = await choose(owner, unsure);
       for (const { i, list } of unsure) {
         const id = chosen.get(i);
         if (id === 0) picks[i] = 0;
@@ -338,7 +374,7 @@ function cleanCoin(c: any) {
   };
 }
 
-async function identify(body: any) {
+async function identify(owner: boolean, body: any) {
   if (!Array.isArray(body.coins) || !body.coins.length || body.coins.length > MAX_COINS) {
     throw new AppError("input", `Send 1 to ${MAX_COINS} coins at a time.`);
   }
@@ -346,20 +382,20 @@ async function identify(body: any) {
   body.coins.forEach((c: any, i: number) => {
     parts.push({ text: `Coin ${i}, front:` }, image(checkImage(c.front)), { text: `Coin ${i}, back:` }, image(checkImage(c.back)));
   });
-  const out = await gemini(parts, coinSchema, 15_000 + 5_000 * body.coins.length);
+  const out = await read(owner, parts, coinSchema, 15_000 + 5_000 * body.coins.length);
   const byIndex = new Map((Array.isArray(out) ? out : []).map((c: any) => [c.index, c]));
   const coins = body.coins.map((_: unknown, i: number) =>
     cleanCoin(byIndex.get(i) ?? { is_coin: false }));
-  return { coins: await catalogue(coins) };
+  return { coins: await catalogue(owner, coins) };
 }
 
-async function lookup(body: any) {
+async function lookup(owner: boolean, body: any) {
   const coin = cleanCoin({ ...body.coin, is_coin: body.coin?.is_coin !== false });
   const id = Math.trunc(Number(body.type_id) || 0);
   if (id > 0) return { coin: await details(id, coin) };
   if (!coin.denomination && !coin.country) throw new AppError("input", "Fill in the country or the denomination first.");
   coin.search_terms ||= `${coin.denomination} ${coin.country}`.trim();
-  const [found] = await catalogue([coin], body.by_pc === true);
+  const [found] = await catalogue(owner, [coin], body.by_pc === true);
   return { coin: found };
 }
 
@@ -376,12 +412,13 @@ export async function handler(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     if (req.method !== "POST") throw new AppError("input", "Use POST.", 405);
-    const user = await whoIs(req);
+    const { user, owner } = await whoIs(req);
     const body = await req.json().catch(() => { throw new AppError("input", "Unreadable request."); });
     const n = Array.isArray(body.coins) ? body.coins.length : 0;
-    if (body.action === "identify") { if (!n || n > MAX_COINS) throw new AppError("input", `Send 1 to ${MAX_COINS} coins at a time.`); return reply(await within(user, "scans", n, () => identify(body))); }
-    if (body.action === "lookup") return reply(await within(user, "lookups", 1, () => lookup(body)));
+    if (body.action === "identify") { if (!n || n > MAX_COINS) throw new AppError("input", `Send 1 to ${MAX_COINS} coins at a time.`); return reply(await within(user, "scans", n, () => identify(owner, body))); }
+    if (body.action === "lookup") return reply(await within(user, "lookups", 1, () => lookup(owner, body)));
     if (body.action === "search") return reply(await within(user, "lookups", 1, () => search(body)));
+    if (body.action === "readers") return reply({ you: readers(owner).length > 0, members: readers(false).length > 0 });
     throw new AppError("input", "Unknown action.");
   } catch (e) {
     if (e instanceof AppError) return reply({ error: e.message, code: e.code }, e.status);

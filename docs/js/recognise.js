@@ -3,6 +3,9 @@ import { toData } from "./media.js";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const err = (message, code) => Object.assign(new Error(message), { code });
 
+/** A photographed coin nobody has named yet. */
+const blank = () => ({ is_coin: true, same_coin: true, manual: true, title: "", country: "", denomination: "", currency: "", year: null, year_text: "", mint_mark: "", metal: "", subject: "", prices: {}, details: {}, candidates: [], confidence: 1, grade: null, grade_notes: "", grade_confidence: null, warning: null });
+
 export function recogniser(db, scan) {
   async function pcOnline() {
     const { data, error } = await db.rpc("pc_online");
@@ -64,14 +67,15 @@ export function recogniser(db, scan) {
     }
     for (let i = 0; i < pairs.length; i += 5) {
       const part = pairs.slice(i, i + 5);
-      status(`${i} of ${pairs.length} read with Gemini`, i);
+      status(`${i} of ${pairs.length} read`, i);
       for (let attempt = 0; ; attempt++) {
         try {
           const out = await scan("identify", { coins: part.map((p) => ({ front: toData(p.front, .84), back: toData(p.back, .84) })) });
           out.coins.forEach((c, k) => done(part[k], c)); break;
         } catch (e) {
-          if (e.code === "rate_limited" && !attempt && pairs.length > 1) { status("Gemini's free limit per minute is reached. Continuing in one minute.", i); await wait(61000); continue; }
-          error = e.code === "rate_limited" ? "Gemini's free limit is used up. Start the scanner on your PC to go on without limits." : e.message;
+          if (e.code === "rate_limited" && !attempt && pairs.length > 1) { status("The reader needs a short break. Continuing in one minute.", i); await wait(61000); continue; }
+          if (e.code === "no_reader") { pairs.slice(i).forEach((p) => done(p, blank())); return { failed: [], error: "", code: "" }; } // you say what it is
+          error = e.code === "rate_limited" ? e.message : e.message;
           failed.push(...part); code = e.code;
           if (["rate_limited", "pc_off", "auth", "setup", "limit"].includes(e.code)) { failed.push(...pairs.slice(i + 5)); i = pairs.length; }
           break;

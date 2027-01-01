@@ -1,6 +1,6 @@
 // deno test --allow-env tests/function.test.ts   (Gemini, Numista and Supabase are simulated)
 const calls: string[] = []; 
-let mode = ""; const quota: any[] = []; let allow = true;
+let mode = ""; const quota: any[] = []; let allow = true, boss = true; const cf: any[] = [];
 for (const [k, v] of Object.entries({ SUPABASE_URL: "https://x.supabase.co", SUPABASE_SECRET_KEYS: '{"default":"sb_secret_x"}', GEMINI_API_KEY: "g", NUMISTA_API_KEY: "n" })) Deno.env.set(k, v);
 const J = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s });
 const says = (o: unknown) => J({ candidates: [{ content: { parts: [{ text: JSON.stringify(o) }] } }] });
@@ -13,6 +13,8 @@ globalThis.fetch = (async (u: any, o: any = {}) => {
   const url = new URL(String(u)); calls.push(url.hostname + url.pathname);
   if (url.pathname === "/auth/v1/user") return o.headers.Authorization === "Bearer ok" ? J({ id: "me" }) : o.headers.Authorization === "Bearer other" ? J({ id: "other" }) : J({}, 401);
   if (url.pathname.endsWith("/rpc/use_quota")) { const b = JSON.parse(o.body); quota.push([b.p_user, b.p_kind, b.p_n]); return J(b.p_user === "me" && allow); }
+  if (url.pathname.endsWith("/rest/v1/members")) return J([{ role: boss ? "owner" : "tester" }]);
+  if (url.hostname === "api.cloudflare.com") { cf.push(JSON.parse(o.body)); return J({ choices: [{ message: { content: "```json\n" + JSON.stringify({ list: [coin] }) + "\n```" } }] }); }
   if (url.pathname.endsWith("/rpc/use_numista")) return J(mode !== "month");
   if (url.pathname.endsWith("numista_cache")) throw new Error("nothing may be cached");
   if (url.hostname.startsWith("generative")) {
@@ -63,7 +65,7 @@ Deno.test("PC results need no Gemini: close calls come back to the PC", async ()
   eq([g, r.choose ?? false, r.candidates.length > 0], [0, r.choose ?? false, true]);
   const d = (await post({ action: "lookup", coin, type_id: 2 })).b.coin; eq([d.numista_type_id, d.live.prices.vf, calls.filter((c) => c.startsWith("generative")).length], [2, .5, 0]);
 });
-Deno.test("without a Gemini key the app is told to start the PC", async () => { Deno.env.delete("GEMINI_API_KEY"); eq((await post(one)).b.code, "pc_off"); Deno.env.set("GEMINI_API_KEY", "g"); });
+Deno.test("without a Gemini key the app is told there is no reader", async () => { Deno.env.delete("GEMINI_API_KEY"); eq((await post(one)).b.code, "no_reader"); Deno.env.set("GEMINI_API_KEY", "g"); });
 Deno.test("without a Numista key the coin is still read", async () => { Deno.env.delete("NUMISTA_API_KEY"); const c = (await post(one)).b.coins[0]; eq([c.country, c.year, !!c.note], ["Italy", 1979, true]); Deno.env.set("NUMISTA_API_KEY", "n"); });
 Deno.test("keys saved under a slightly wrong name still work", async () => {
   Deno.env.delete("GEMINI_API_KEY"); Deno.env.delete("NUMISTA_API_KEY"); Deno.env.set("Gemini API Key", "g\n"); Deno.env.set("UMISTA_API_KEY", "n");
@@ -79,4 +81,11 @@ Deno.test("a slow model hands over to the next one, and an unknown setting is dr
     return cfg.thinkingConfig ? J({}, 400) : real(u, o);
   }) as any;
   try { const c = (await post(one)).b.coins[0]; eq([c.year, seen[0], seen[1], seen[2]], [1979, "light+low", "big+low", "big"]); } finally { globalThis.fetch = real; }
+});
+Deno.test("members' photos never go to a free Gemini key", async () => {
+  boss = false; calls.length = 0; quota.length = 0; eq((await post(one)).b.code, "no_reader"); eq([calls.some((c) => c.startsWith("generative")), quota.at(-1)], [false, ["me", "scans", -1]]); eq((await post({ action: "readers" })).b, { you: false, members: false });
+  Deno.env.set("CLOUDFLARE_ACCOUNT_ID", "a"); Deno.env.set("CLOUDFLARE_AI_TOKEN", "t"); calls.length = 0; const c = (await post(one)).b.coins[0];
+  eq([c.title, calls.some((c) => c.startsWith("generative")), cf[0].messages[0].content.filter((p: any) => p.type === "image_url").length, cf[0].response_format.json_schema.schema.properties.list.type], ["100 Lire, FAO", false, 2, "array"]);
+  boss = true; mode = "429"; eq((await post(one)).b.coins[0].title, "100 Lire, FAO"); mode = ""; boss = false; Deno.env.set("GEMINI_BILLING", "On"); calls.length = 0; await post(one); eq(calls.some((c) => c.startsWith("generative")), true);
+  for (const k of ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_AI_TOKEN", "GEMINI_BILLING"]) Deno.env.delete(k); boss = true;
 });

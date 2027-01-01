@@ -11,7 +11,7 @@ Scan coins with your phone, get the identification, condition grade and an estim
 ### 2. Supabase
 1. Create a free project at supabase.com.
 2. **Authentication > Users > Add user:** create your own email and password, and tick auto-confirm. The first account becomes the owner.
-3. **SQL Editor:** run all of `supabase/schema.sql`, then all of `supabase/market.sql`.
+3. **SQL Editor:** run all of `supabase/schema.sql`, `supabase/market.sql` and `supabase/grading.sql`, in that order.
 4. **Authentication > Sign In / Providers:** turn off new sign-ups.
 5. **Edge Functions > Deploy a new function > Via editor:** name it exactly `scan`, replace the sample with `supabase/functions/scan/index.ts`, and deploy. Leave JWT verification on. Do the same for `valuer` and `members`, with JWT verification off: they check the caller themselves.
 6. **Edge Functions > Secrets**, add:
@@ -19,7 +19,9 @@ Scan coins with your phone, get the identification, condition grade and an estim
    | Name | Value |
    |---|---|
    | `NUMISTA_API_KEY` | your Numista key |
-   | `GEMINI_API_KEY` | optional, your Gemini key |
+   | `GEMINI_API_KEY` | optional, reads the owner's coins for free |
+   | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN` | optional, reads members' coins with Gemma, 10,000 free units a day (very roughly 150 coins) |
+   | `GEMINI_BILLING` | set to `on` once billing is on for the Gemini key; then Gemini reads for members too |
 
 7. **Project Settings > API Keys:** copy the project URL and the **publishable** key.
 
@@ -51,7 +53,7 @@ Never put the Gemini, Numista or Supabase **secret** keys in GitHub. The publish
 - **Reading and grading coins:** unlimited while the PC scanner runs. The phone finds the coins by itself.
 - **Catalogue lookups:** Numista allows 2,000 free requests a month for the whole app. A scan uses 4 or 5. The app stops at 1,950 and keeps reading coins without the catalogue.
 - **Scans:** 25 a month per tester. Change `scan_limit` in the `members` table for one person.
-- **Storage:** free Supabase holds 1 GB of photos, roughly 10,000 coins.
+- **Storage:** free Supabase holds 1 GB of photos, roughly 3,000 coins. Graded and listed coins use extra copies.
 
 ## Values
 - Numista's answers are shown live and never stored, because its licence doesn't allow that for a public app. Only catalogue numbers are kept.
@@ -59,8 +61,12 @@ Never put the Gemini, Numista or Supabase **secret** keys in GitHub. The publish
 - `supabase/functions/valuer` runs every night at 03:17 UTC and when a coin is saved. It makes no Numista lookups.
 - Everything drawn dashed is an estimate. It is not financial advice.
 
+## The Esergo Grade
+- Checklist, blind looks, public record: see `docs/grading.html`. The rules are `grade_rule` and `grade_look` in `supabase/grading.sql`.
+- Graded coins are photos with a known name, year and condition, shared with consent. They are the start of a training set for a recogniser of your own.
+
 ## Members and the market
-- The owner makes invitation links in Menu > Invite testers, up to 20. Google requires billing on the Gemini key before the app is offered to people in the EU.
+- The owner makes invitation links in Menu > Invite testers, up to 20. Google allows only its paid tier for other people in the EU, so members' coins are never sent to a free Gemini key. Without another reader they type what the coin is and the catalogue finds it.
 - All market rules are database functions in `supabase/market.sql`. A sale becomes a price only when the buyer confirms the coin has arrived.
 - The app handles no payments. Members settle directly.
 - `docs/privacy.html` holds the privacy page and market rules. Put your own name and address there.
@@ -76,4 +82,4 @@ Never put the Gemini, Numista or Supabase **secret** keys in GitHub. The publish
 ## Tests
 The services are simulated. `node --test tests/*.test.mjs` and `deno test --no-check --allow-env --allow-read tests/`
 
-Database rules: `tests/market.sql`, on a local Postgres.
+Database rules: `tests/market.sql` and `tests/grading.sql`, on a local Postgres.
