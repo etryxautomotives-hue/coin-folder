@@ -1,3 +1,5 @@
+import * as cfg from "../config.js";
+const HOME = cfg.HOME ?? location.origin + location.pathname;
 // The Esergo Grade: the checklist, the blind look and the record. The rules themselves are in supabase/grading.sql.
 import { GRADES, GRADE_NAMES, GRADE_HELP, euro } from "./value.js";
 const DETAIL = [[6, "Every detail", "Hair, feathers, leaves and letters are all complete"], [5, "Nearly every detail", "Only the very highest points are a little smooth"], [4, "Most details", "High points are smooth, the rest is clear"], [3, "About half", "Worn evenly, but all letters can be read"], [2, "Main shapes", "Flat inside, the outline is complete"], [1, "Outline only", "Parts of the edge or letters have gone"]];
@@ -61,7 +63,7 @@ export function grading(x) {
     const box = h("div", { class: "stack" }, h("p", { class: "soft" }, "Loading the record")); show("grading", back, bar(back), box);
     let g, r; try { [g, r] = await Promise.all([call("grade_card", { p_no: no }), call("grade_record")]); } catch (e) { return box.replaceChildren(h("p", { class: "warn" }, e.message)); }
     if (!g) return box.replaceChildren(h("h1", {}, "No such record"), h("p", { class: "lead" }, `There is no Esergo Grade with the number ${no}. Check the number. If a seller gave it to you, be careful.`));
-    const a = g.answers, say = (list, v) => list.find(([k]) => k === v)?.[1] ?? "", link = `${location.origin}${location.pathname}?grade=${g.no}`;
+    const a = g.answers, say = (list, v) => list.find(([k]) => k === v)?.[1] ?? "", link = `${HOME}?grade=${g.no}`;
     const share = h("button", { class: "plain", async onclick() { try { navigator.share ? await navigator.share({ title: `Esergo Grade ${g.no}`, url: link }) : (await navigator.clipboard.writeText(link), toast("Link copied.")); } catch { /* closed */ } } }, "Share this record");
     box.replaceChildren(...[h("article", { class: "record " + g.status }, h("p", { class: "maker" }, "Esergo Grade"), h("div", { class: "duo" }, big(photo(g.id, "front"), "Front"), big(photo(g.id, "back"), "Back")),
       h("p", { class: "mark-big" }, g.grade.toUpperCase(), g.problems.length > 0 && h("small", {}, "Details")), h("h1", {}, GRADE_NAMES[g.grade]), g.problems.length > 0 && h("p", { class: "warn" }, g.problems.map((p) => PROBLEMS[p]).join(", ")),

@@ -11,6 +11,7 @@ import { valueChart } from "./chart.js";
 import { market as makeMarket } from "./market.js";
 import { grading, short } from "./grading.js";
 import { SIZE, LAND, DOTS } from "./world.js";
+const HOME = cfg.HOME ?? location.origin + location.pathname;
 
 const app = document.getElementById("app");
 const COLUMNS = ["title", "country", "denomination", "currency", "year", "year_text", "mint_mark", "metal", "weight_g", "diameter_mm",
@@ -343,12 +344,12 @@ function menu() {
 }
 /** Invitation links, for the owner only. The database checks that too. */
 async function inviteSheet() {
-  const box = h("div", { class: "stack" }), link = (c) => `${location.origin}${location.pathname}?invite=${c}`;
+  const box = h("div", { class: "stack" }), link = (c) => `${HOME}?invite=${c}`;
   const reads = h("p", { class: "soft small" }), make = h("button", { onclick() { busy(make, "Making a link", async () => { const { error } = await db.rpc("make_invite"); if (error) throw new Error(error.message); await draw(); }); } }, "Make an invitation link");
   const send = async (url, title) => { try { navigator.share ? await navigator.share({ title, url }) : (await navigator.clipboard.writeText(url), toast("Link copied.")); } catch { /* closed */ } };
   async function draw() {
     const { data, error } = await db.rpc("list_invites"); if (error) return box.replaceChildren(h("p", { class: "warn" }, error.message));
-    box.replaceChildren(h("p", { class: "soft" }, `${data.length} of 20 places used or invited. Each link works once.`), ...data.map((i) => h("div", { class: "ask" }, h("div", { class: "grow" }, h("h3", {}, i.name ?? i.code), h("p", { class: "soft small" }, i.name ? "Joined" : "Not used yet")), i.name ? h("button", { class: "small-btn plain", onclick: (e) => busy(e.target, "Making", async () => { const r = await members("link", { name: i.name }); await send(`${location.origin}${location.pathname}?reset=${r.code}`, `New Esergo password for ${i.name}`); toast(`This link works once, for one day. Send it only to ${i.name}.`); }) }, "Reset password") : h("button", { class: "small-btn plain", onclick: () => send(link(i.code), "Test Esergo") }, "Share"))));
+    box.replaceChildren(h("p", { class: "soft" }, `${data.length} of 20 places used or invited. Each link works once.`), ...data.map((i) => h("div", { class: "ask" }, h("div", { class: "grow" }, h("h3", {}, i.name ?? i.code), h("p", { class: "soft small" }, i.name ? "Joined" : "Not used yet")), i.name ? h("button", { class: "small-btn plain", onclick: (e) => busy(e.target, "Making", async () => { const r = await members("link", { name: i.name }); await send(`${HOME}?reset=${r.code}`, `New Esergo password for ${i.name}`); toast(`This link works once, for one day. Send it only to ${i.name}.`); }) }, "Reset password") : h("button", { class: "small-btn plain", onclick: () => send(link(i.code), "Test Esergo") }, "Share"))));
   }
   sheet("Invite testers", box, reads, make); draw();
   scan("readers", {}).then((r) => (reads.textContent = r.members ? "Testers' coins are read automatically." : "Testers photograph a coin and say what it is, because no reader is connected for them yet.")).catch(() => {});

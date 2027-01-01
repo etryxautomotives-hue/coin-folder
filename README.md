@@ -28,7 +28,7 @@ Scan coins with your phone, get the identification, condition grade and an estim
 ### 3. GitHub
 1. Create a **public** repository (free GitHub Pages needs that) and upload the contents of this folder.
 2. The website is the `gh-pages` branch, a copy of `docs/`. After changing `docs/`, update it with `git subtree push --prefix docs origin gh-pages`.
-3. After a minute the app is at `https://YOURNAME.github.io/REPO/`.
+3. After a minute the app is at `https://YOURNAME.github.io/REPO/`. Esergo itself is at https://esergo.pages.dev (Cloudflare Pages, which follows the gh-pages branch).
 
 ### 4. PC scanner (this is the unlimited part)
 1. Install Node.js (version 22 or newer) from nodejs.org if you don't have it.
